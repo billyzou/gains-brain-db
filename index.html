@@ -223,6 +223,7 @@ try { if (localStorage.getItem("gains-brain-theme") === "dark") { document.docum
   </div>
 </footer>
 <div id="tip" hidden></div>
+<datalist id="exnames"></datalist>
 
 <script>
 const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -340,6 +341,15 @@ function shown(ex, date) {
   return { name: ex.name, weight: p.weight, sets };
 }
 
+// Every exercise you've logged with weights or have in a plan, for name suggestions while typing.
+function exerciseNames() {
+  const names = new Map();
+  const add = (n) => { n = (n || "").trim(); if (n && !names.has(n.toLowerCase())) names.set(n.toLowerCase(), n); };
+  data.log.forEach((e) => e.weight !== undefined && add(e.name));
+  Object.values(data.days).forEach((d) => ["A", "B"].forEach((w) => (d[w] || []).forEach((ex) => add(ex.name))));
+  return [...names.values()].sort((a, b) => a.localeCompare(b));
+}
+
 const detail = (e) => [e.weight, (e.sets || []).filter(Boolean).join(", ")].filter(Boolean).join(" × ");
 
 // Log list for a date: tap the check to undo, plus a box for anything unplanned.
@@ -360,14 +370,15 @@ function render() {
   $("#edit").classList.toggle("primary", editing);
   document.querySelectorAll("#tabs button").forEach((b) => b.classList.toggle("on", b.dataset.v === view));
   const startLabel = weekStart().toLocaleDateString(undefined, { month: "short", day: "numeric" });
-  $('#weeknav [data-d="1"]').disabled = weekOffset >= 0;
+  $('#weeknav [data-d="1"]').disabled = weekOffset >= 1;
   $('#weeknav [data-d="-1"]').disabled = weekOffset <= minOffset;
-  $("#weeklabel").textContent = weekOffset ? `Week of ${startLabel}` : `This week · ${startLabel}`;
+  $("#weeklabel").textContent = weekOffset === 1 ? `Next week · ${startLabel}` : weekOffset ? `Week of ${startLabel}` : `This week · ${startLabel}`;
   $("#days").innerHTML = DAYS.map((d, i) => {
     const dt = weekStart(); dt.setDate(dt.getDate() + i);
     return `<button data-i="${i}" class="${i === dayIdx ? "on" : ""} ${!weekOffset && i === today.getDay() ? "today" : ""}">${d}<small>${dt.toLocaleDateString(undefined, { month: "short", day: "numeric" })}</small></button>`;
   }).join("");
   $("#tip").hidden = true;
+  $("#exnames").innerHTML = exerciseNames().map((n) => `<option value="${esc(n)}">`).join("");
   $("#main").innerHTML = view === "cal" ? renderCal() : view === "trends" ? renderTrends() : renderPlan();
 }
 
@@ -470,7 +481,7 @@ function renderPlan() {
           <div><span class="name">${esc(ex.name)}</span><span class="reps">${esc(ex.reps)} reps</span></div>
         </div>
         <div class="edit-only row">
-          <input data-f="name" value="${esc(ex.name)}" placeholder="Exercise">
+          <input data-f="name" value="${esc(ex.name)}" placeholder="Exercise" list="exnames" autocomplete="off">
           <input data-f="reps" value="${esc(ex.reps)}" placeholder="8-12" style="width:84px;flex:none">
         </div>
         ${exBody(editing ? ex : shown(ex, date), date)}
@@ -488,7 +499,7 @@ function renderPlan() {
     html += (data.extras[date] || []).map((ex, i) => ex.name && logged.has(ex.name) ? "" : `<div class="card" data-x="${date}" data-i="${i}">
         <div class="row">
           <button class="check" data-act="check" aria-label="Done">✓</button>
-          <input data-f="name" value="${esc(ex.name)}" placeholder="Exercise name">
+          <input data-f="name" value="${esc(ex.name)}" placeholder="Exercise name" list="exnames" autocomplete="off">
         </div>
         ${exBody(ex, date, `<button class="btn small del" data-act="rmextra">Remove</button>`)}
       </div>`).join("");
@@ -837,8 +848,8 @@ $("#main").addEventListener("click", (e) => {
 $("#weeknav").addEventListener("click", (e) => {
   const b = e.target.closest("button");
   if (!b) return;
-  // No future weeks or weeks before tracking started; the label jumps back to this week.
-  weekOffset = b.dataset.d ? Math.max(minOffset, Math.min(0, weekOffset + +b.dataset.d)) : 0;
+  // Up to next week, and no weeks before tracking started; the label jumps back to this week.
+  weekOffset = b.dataset.d ? Math.max(minOffset, Math.min(1, weekOffset + +b.dataset.d)) : 0;
   render(); $("#main").scrollTo(0, 0);
 });
 $("#days").addEventListener("click", (e) => {
