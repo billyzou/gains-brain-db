@@ -20,6 +20,10 @@ Then open the printed address on your phone (same Wi-Fi). Needs Python 3.9+ and 
 
 On iPhone, open it in Safari and tap Share → Add to Home Screen. It opens full-screen like an app.
 
+## Exercises
+
+The Exercises tab is the list everything else picks from: each exercise's name, rep range, main muscle, and how its total weight is worked out. It's the only place to add, rename or delete one. Renaming keeps the history together, and deleting leaves past workouts in the log. On the Today tab, **Edit** changes which exercises are on a day's plan.
+
 ## Calendar
 
 The Calendar tab shows everything in the calendar at `calendar_url.txt`, as a week on a wide screen and one day at a time on a phone, or as a month of workouts. Tap a workout to move it. The app has no login, so only workouts show by name; the server sends everything else as "Busy". Events that repeat other than daily or weekly aren't drawn, and the page says how many.
