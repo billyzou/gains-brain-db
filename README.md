@@ -36,6 +36,10 @@ If `calendar_move.example.gs` changes later, paste the new version in and use De
 
 Only the example file is in git.
 
+## Splitting a workout
+
+If you check off only part of a workout, the rest shows up on the Today tab as "Left over" for the next 6 days. Tap **Do today** to add an exercise to today, or **Drop** to leave it out. Each exercise is logged on the day you do it, and the calendar doesn't change.
+
 ## Saving and backups
 
 - Edits are kept in the browser until the server has them, so an open page works offline and syncs later. Edits from two devices are combined.

@@ -2,6 +2,12 @@
 
 Manual changes to the saved data, newest first: why, what was run, how it was checked.
 
+## 2027-01-01: remove Kettlebell Swing from the plan
+
+- **Why:** it was on both Tuesday plans but had never been logged, so it would have shown up as "Left over" after almost every Tuesday workout.
+- **What was run:** a one-off script through `/api/data` that removed it from Tuesday A and B in `data.json`. `seed.json`, the starting plan for a fresh setup, still has it.
+- **Checked:** rehearsed on a copy first; nothing in the log changed.
+
 ## 2027-01-01: log missed belt squats, clear old add-on cards
 
 - **Why:** Belt squats on Oct 20, Nov 17 and Dec 1 had reps entered but were never checked off (confirmed done). Separately, add-on exercises used to stay in `extras` after being logged; the app now removes them when checked off, so the old ones would have shown up as "Not checked off".

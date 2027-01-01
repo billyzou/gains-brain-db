@@ -388,6 +388,7 @@ async function pull() {
   d.extras = d.extras || {}; // one-off exercises for a single date, until checked off
   d.drafts = d.drafts || {}; // per-date edits to planned cards, until checked off
   d.skips = d.skips || {}; // Muay Thai sessions you unchecked, by date
+  d.drops = d.drops || {}; // leftover exercises you chose not to do, by the workout's date
   d.weekAnchor = d.weekAnchor || iso(sow(today)); // a fresh setup starts with this week
   data = merge(base, data, d);
   base = JSON.parse(JSON.stringify(d));
@@ -489,6 +490,37 @@ function unlogged() {
 function dropUnlogged(u) {
   if (u.extra) data.extras[u.date].splice(data.extras[u.date].indexOf(u.v), 1);
   else clearDraft(u.date, u.name);
+}
+
+// Exercises still to do from workouts you started in the 6 days before a date, as { date, name }.
+// One counts as done if it was logged on any day since, and it isn't repeated if it's already
+// on that date's list or waiting under "Not checked off".
+function leftovers(date) {
+  const names = (d) => new Set(logFor(d).map((e) => e.name));
+  const seen = new Set([...names(date), ...(data.extras[date] || []).map((x) => x.name.trim()),
+    ...plansFor(date, false).flatMap(({ t, w }) => exsOf(t, w).map((ex) => ex.name))]);
+  const out = [];
+  for (let back = 1; back <= 6; back++) {
+    const d = addDays(date, -back), done = names(d);
+    if (d < START) break;
+    done.forEach((n) => seen.add(n));
+    for (const { t, w } of plansFor(d, false)) {
+      const exs = exsOf(t, w).map((ex) => ex.name);
+      if (!exs.some((n) => done.has(n))) continue; // not started: that's what Move is for
+      for (const name of exs) {
+        if (seen.has(name)) continue;
+        seen.add(name);
+        if ((data.drops[d] || []).includes(name) || data.drafts[d]?.[name]?.sets.some(Boolean)) continue;
+        out.push({ date: d, name });
+      }
+    }
+  }
+  return out;
+}
+function doToday({ name }) {
+  const p = prevEntry(name, todayStr), plan = Object.values(data.days).flatMap((d) => [...d.A, ...d.B]).find((ex) => ex.name === name);
+  (data.extras[todayStr] = data.extras[todayStr] || []).push({ name, weight: p ? p.weight : plan.weight,
+    sets: Array(Math.max(2, p ? p.sets.length : plan.sets.length)).fill("") });
 }
 const logEntry = (date, week, name, v, extra) =>
   data.log.push({ date, week, name, weight: v.weight, sets: v.sets.filter(Boolean), ...(extra && { extra }) });
@@ -720,6 +752,13 @@ function renderPlan() {
       ${late.map((u, k) => `<div class="row late"><div style="flex:1">${esc(u.name)}<div class="sub">${fmt(u.date, { month: "short", day: "numeric" })}: ${esc(detail(u.v))}</div></div>
         <button class="btn small primary" data-act="latelog" data-k="${k}">Log it</button>
         <button class="btn small" data-act="latedrop" data-k="${k}">Dismiss</button></div>`).join("")}</div>`;
+    const left = date === todayStr ? leftovers(date) : [];
+    if (left.length) html += `<div class="card wide"><div class="row"><div class="name" style="flex:1">Left over</div>
+        ${left.length > 1 ? `<button class="btn small" data-act="leftall">Do all today</button>` : ""}</div>
+      <div class="sub">From workouts you started but didn't finish.</div>
+      ${left.map((l, k) => `<div class="row late"><div style="flex:1">${esc(l.name)}<div class="sub">From ${fmt(l.date, { weekday: "short", month: "short", day: "numeric" })}</div></div>
+        <button class="btn small primary" data-act="leftdo" data-k="${k}">Do today</button>
+        <button class="btn small" data-act="leftdrop" data-k="${k}">Drop</button></div>`).join("")}</div>`;
     html += calNotes(date);
     if (!ps.length) html += `<div class="card note row">Rest</div>`;
   }
@@ -1193,6 +1232,13 @@ $("#main").addEventListener("click", (e) => {
     if (act === "latedrop" && !confirm(`Discard ${u.name} from ${shortDate(u.date)}?`)) return;
     if (act === "latelog") logEntry(u.date, u.week, u.name, u.v, u.extra);
     dropUnlogged(u);
+    save(); return render();
+  }
+  if (act === "leftall" || act === "leftdo" || act === "leftdrop") {
+    const left = leftovers(todayStr), l = left[+b.dataset.k];
+    if (act === "leftall") left.forEach(doToday);
+    else if (act === "leftdo") doToday(l);
+    else (data.drops[l.date] = data.drops[l.date] || []).push(l.name);
     save(); return render();
   }
   if (act === "move") {
