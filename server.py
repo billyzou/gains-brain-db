@@ -218,6 +218,14 @@ def schedule():
         return s
     s = dict(s, canMove=os.path.exists(MOVE_URL) and os.path.exists(MOVE_SECRET))
     for key, (m, expires) in list(_moved.items()):
+        if m["to"] is None:  # skipped
+            if time.time() > expires or any((kind(c["title"]), c["date"]) == key for c in s["cancels"]):
+                _moved.pop(key, None)
+                continue
+            s["cancels"] = s["cancels"] + [{"date": m["from"], "day": m["day"], "title": m["title"]}]
+            for name in ("moves", "retimes"):
+                s[name] = [x for x in s[name] if (kind(x["title"]), x["from"]) != key]
+            continue
         same = [x for x in s["moves"] + s["retimes"] if (kind(x["title"]), x["from"]) == key]
         if time.time() > expires or any((x["to"], x["time"]) == (m["to"], m["time"]) for x in same):
             _moved.pop(key, None)
@@ -230,10 +238,15 @@ def schedule():
 
 
 def move(q):
-    """Move one workout in Google Calendar. q: kind, orig (its regular date), from (the date it's on now), to, time."""
-    for k in ("orig", "from", "to"):
-        date.fromisoformat(q[k])
-    datetime.strptime(q["time"], "%H:%M")
+    """Move or skip one workout in Google Calendar.
+
+    q: kind, orig (its regular date), from (the date it's on now), then to and time, or skip: true.
+    """
+    change = {"skip": True} if q.get("skip") is True else {"to": q["to"], "time": q["time"]}
+    for d in [q["orig"], q["from"]] + ([] if "skip" in change else [q["to"]]):
+        date.fromisoformat(d)
+    if "skip" not in change:
+        datetime.strptime(q["time"], "%H:%M")
     if q["kind"] not in ("lifting", "muay thai"):
         raise ValueError("kind")
     try:
@@ -245,7 +258,7 @@ def move(q):
             secret = f.read().strip()
     except (OSError, AttributeError):
         return {"ok": False, "error": "moving workouts isn't set up yet"}
-    body = json.dumps({"secret": secret, "calendar": calendar, "kind": q["kind"], "from": q["from"], "to": q["to"], "time": q["time"]})
+    body = json.dumps({"secret": secret, "calendar": calendar, "kind": q["kind"], "from": q["from"], **change})
     try:
         with urllib.request.urlopen(urllib.request.Request(url, body.encode(), {"Content-Type": "application/json"}), timeout=40) as r:
             out = json.loads(r.read())
@@ -253,11 +266,13 @@ def move(q):
         return {"ok": False, "error": "couldn't confirm with Google (%s). Check your calendar before trying again" % type(e).__name__}
     except ValueError:
         return {"ok": False, "error": "Google sent back a page instead of an answer. Check the script's deployment"}
+    if "skip" in change and "v" not in out:
+        return {"ok": False, "error": "the Google script needs updating first"}
     if not out.get("ok"):
         return {"ok": False, "error": out.get("error", "unknown error")}
-    _moved[(q["kind"], q["orig"])] = ({"from": q["orig"], "to": q["to"], "time": q["time"], "day": sun0(date.fromisoformat(q["orig"])),
+    _moved[(q["kind"], q["orig"])] = ({"from": q["orig"], "to": change.get("to"), "time": change.get("time"), "day": sun0(date.fromisoformat(q["orig"])),
                                        "title": "Billy " + q["kind"].title()}, time.time() + 600)
-    print("moved", q["kind"], q["from"], "to", q["to"], q["time"], flush=True)
+    print("skipped" if "skip" in change else "moved", q["kind"], q["from"], *([] if "skip" in change else ["to", q["to"], q["time"]]), flush=True)
     return {"ok": True, "schedule": schedule()}
 
 
@@ -337,6 +352,8 @@ def calendar_events(first, last):
                 orig = local_date(*ev["RECURRENCE-ID"][0]) if "RECURRENCE-ID" in ev else t.date()
                 m = _moved.get((kind(title), orig.isoformat()))
                 if m and time.time() < m[1]:
+                    if m[0]["to"] is None:
+                        continue
                     t = datetime.fromisoformat(m[0]["to"] + "T" + m[0]["time"])
             end = t + length
             if t.date() < last and (end.date() > first or (end.date() == first and end.time() != datetime.min.time()) or t.date() >= first):

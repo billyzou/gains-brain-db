@@ -24,13 +24,15 @@ On iPhone, open it in Safari and tap Share → Add to Home Screen. It opens full
 
 The Calendar tab shows everything in the calendar at `calendar_url.txt`, as a week on a wide screen and one day at a time on a phone, or as a month of workouts. Tap a workout to move it. The app has no login, so only workouts show by name; the server sends everything else as "Busy". Events that repeat other than daily or weekly aren't drawn, and the page says how many.
 
-## Moving workouts
+## Moving and skipping workouts
 
-Tap **Move** on a workout to change its day or time. Only that one occurrence changes in Google Calendar. This needs `calendar_url.txt` and a small script in your Google account; until both are set up, the Move button is hidden.
+Tap **Move** on a workout to change its day or time, or **Skip this one** to delete it. Only that one occurrence changes in Google Calendar. This needs `calendar_url.txt` and a small script in your Google account; until both are set up, the Move button is hidden.
 
 1. Put a long random password in `calendar_move_secret.txt`. Copy `calendar_move.example.gs` to `calendar_move.gs` and put the same password in it.
 2. At [script.google.com](https://script.google.com), create a project, paste in `calendar_move.gs`, and choose Deploy → New deployment → Web app, with "Execute as: Me" and "Who has access: Anyone".
 3. Save the web app URL (it ends in `/exec`) in `calendar_move_url.txt`.
+
+If `calendar_move.example.gs` changes later, paste the new version in and use Deploy → Manage deployments → Edit → New version, which keeps the same URL.
 
 Only the example file is in git.
 

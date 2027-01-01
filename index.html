@@ -148,7 +148,7 @@ try { if (localStorage.getItem("gains-brain-theme") === "dark") { document.docum
     font-weight: 600; padding: 10px; border-radius: 10px; }
   footer button.on { background: var(--chip); color: var(--text); }
   /* Week view. On a phone only the selected day's column shows, under a strip of days. */
-  .wk { padding: 0; overflow: clip; } /* not hidden, which would let the page squash it in a short window */
+  .wk { padding: 0; overflow: clip; touch-action: pan-y; } /* not hidden, which would let the page squash it in a short window */
   .wk-head, .wk-all, .wk-body { display: grid; grid-template-columns: 52px minmax(0, 1fr); }
   .wk-head { grid-template-columns: repeat(7, 1fr); border-bottom: 1px solid var(--line); }
   .wk-head .gut { display: none; }
@@ -205,6 +205,9 @@ try { if (localStorage.getItem("gains-brain-theme") === "dark") { document.docum
   table { width: 100%; border-collapse: collapse; margin-top: 6px; font-variant-numeric: tabular-nums; }
   th, td { text-align: left; padding: 5px 4px; border-bottom: 1px solid var(--line); }
   th { color: var(--muted); font-weight: 600; }
+  .nums { font-size: 14px; }
+  .nums th:not(:first-child), .nums td:not(:first-child) { text-align: right; }
+  .nums tr:last-child td { border-bottom: 0; }
   #tip { position: fixed; z-index: 10; pointer-events: none; background: var(--text); color: var(--bg);
     font-size: 13px; padding: 6px 9px; border-radius: 8px; max-width: 240px; }
 
@@ -283,8 +286,8 @@ const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 const iso = (d) => d.toLocaleDateString("en-CA"); // YYYY-MM-DD in local time
 const parse = (s) => new Date(s + "T00:00:00");
 const fmt = (s, o) => parse(s).toLocaleDateString(undefined, o);
-const today = new Date(); today.setHours(0, 0, 0, 0);
-const todayStr = iso(today);
+let today = new Date(); today.setHours(0, 0, 0, 0);
+let todayStr = iso(today);
 let data, dayIdx = today.getDay(), weekOffset = 0, view = "plan", editing = false, saveTimer;
 let sched = { moves: [], retimes: [], cancels: [], times: {} }, schedErr = "";
 let moving = null; // the open Move panel: { kind, orig, from, to, time, busy, error }
@@ -317,7 +320,8 @@ const curDate = () => { const d = weekStart(); d.setDate(d.getDate() + dayIdx); 
 const flip = (w) => (w === "A" ? "B" : "A");
 const START = "2026-10-01"; // tracking starts here: nothing can be logged or planned before it
 const sow = (d) => { const x = new Date(d); x.setDate(x.getDate() - x.getDay()); return x; }; // start of week
-const minOffset = Math.round((sow(parse(START)) - sow(today)) / 6048e5); // earliest week the Today tab can show
+const weeksBack = () => Math.round((sow(parse(START)) - sow(today)) / 6048e5);
+let minOffset = weeksBack(); // earliest week the Today tab can show
 const exsOf = (t, w = data.week) => data.days[t][w];
 // data.week is the letter of the week starting data.weekAnchor; other weeks alternate from it.
 function weekOf(date) {
@@ -437,9 +441,27 @@ async function sync() {
   if (dirty) { clearTimeout(saveTimer); saveTimer = setTimeout(sync, wait); }
 }
 
+// The app can stay open for days, so switch to the new day once it has been left alone for a
+// while. Not sooner, so a workout that runs past midnight stays on the day it started.
+let lastTap = Date.now();
+addEventListener("pointerdown", () => (lastTap = Date.now()), true);
+async function newDay() {
+  if (!data || iso(new Date()) === todayStr || Date.now() - lastTap < 30 * 6e4) return;
+  if (calSel === todayStr) calSel = iso(new Date());
+  today = new Date(); today.setHours(0, 0, 0, 0);
+  todayStr = iso(today);
+  minOffset = weeksBack();
+  dayIdx = today.getDay(); weekOffset = 0; moving = null; editing = false; events = null;
+  render();
+  await loadSchedule();
+  render();
+}
+setInterval(newDay, 6e4);
+
 // Coming back to the app: send anything unsaved, or pick up changes from another device.
 async function wake() {
   if (!data || document.hidden) return;
+  newDay();
   if (dirty) return sync();
   const was = version;
   try { await pull(); toast(""); } catch { return toast(OFFLINE); }
@@ -556,7 +578,7 @@ function moveSection(date, p) {
   if (!kind || !sched.canMove || schedErr) return "";
   const time = startTime(p), label = kind === "lifting" ? "Lifting" : "Muay Thai", m = moving;
   if (!m || m.orig !== p.orig || m.kind !== kind) return `<div class="row"><div class="empty" style="flex:1">📅 ${label}${time ? ` · ${clock(time)}` : ""}</div>
-    <button class="btn small" data-act="move" data-date="${date}" data-t="${p.t}" data-orig="${p.orig}">Move</button></div>`;
+    ${["skip", "move"].map((a) => `<button class="btn small" data-act="${a}" data-date="${date}" data-t="${p.t}" data-orig="${p.orig}">${a === "skip" ? "Skip this one" : "Move"}</button>`).join("")}</div>`;
   // This week and next. A day that already has the same kind of workout can't be picked.
   const first = sow(parse(date));
   const cells = Array.from({ length: 14 }, (_, i) => {
@@ -595,6 +617,24 @@ async function moveWorkout() {
   } catch { m.error = "can't reach the server"; }
   m.busy = false;
   render();
+}
+// Delete one workout from Google Calendar.
+async function skipWorkout(b) {
+  const { date, orig } = b.dataset, kind = kindOf(+b.dataset.t);
+  const label = `${kind === "lifting" ? "Lifting" : "Muay Thai"} on ${fmt(date, { weekday: "short", month: "short", day: "numeric" })}`;
+  if (!confirm(`Skip ${label}? This deletes it from Google Calendar. Your other workouts stay.`)) return;
+  b.disabled = true; b.textContent = "Skipping…";
+  let error = "";
+  try {
+    const r = await fetch("/api/move", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ kind, orig, from: date, skip: true }) });
+    const out = await r.json();
+    if (out.ok) {
+      if (out.schedule.ok) sched = out.schedule;
+      if (events) { view === "cal" ? loadEvents(true) : (events = null); }
+    } else error = out.error;
+  } catch { error = "can't reach the server"; }
+  render();
+  if (error) alert(`Not skipped: ${error}`);
 }
 $("#main").addEventListener("input", (e) => { if (e.target.id === "movetime") moving.time = e.target.value; });
 
@@ -684,11 +724,12 @@ function renderPlan() {
     if (!ps.length) html += `<div class="card note row">Rest</div>`;
   }
 
+  let movers = ""; // start times and Move buttons, shown at the bottom
   for (const p of ps) {
     const { t, w } = p, day = data.days[t], exs = exsOf(t, w);
     const todo = exs.map((ex, i) => ({ ex, i })).filter(({ ex }) => editing || !logged.has(ex.name));
     if (t !== dayIdx) html += `<div class="section">${DAYS[t]}'s workout${exs.length && w !== weekOf(date) ? ` (Week ${w})` : ""} · moved here in calendar</div>`;
-    if (!editing && !(exs.length && exs.every((ex) => logged.has(ex.name)))) html += moveSection(date, p);
+    if (!(exs.length && exs.every((ex) => logged.has(ex.name)))) movers += moveSection(date, p);
     html += `<div class="card edit-only" data-t="${t}" style="flex-direction:column">
         <div class="label" style="margin-top:0">Day note (e.g. Rest, Muay Thai)</div>
         <input data-f="note" value="${esc(day.note)}" placeholder="Optional"></div>`;
@@ -724,7 +765,7 @@ function renderPlan() {
   else {
     html += extras.filter((x) => !placed.has(x.i)).map(extraCard).join("");
     html += `<button class="btn" data-act="addextra">+ Add exercise</button>`;
-    html += `<div class="section">Log</div>` + logSection(date);
+    html += `<div class="section">Log</div>` + logSection(date) + movers;
   }
   return html;
 }
@@ -771,6 +812,24 @@ function dayLayout(date) {
   return items;
 }
 const isDone = (date, kind) => date <= todayStr && logFor(date).some((e) => kind === "lifting" ? e.weight !== undefined : isAuto(e.name));
+
+// Forward or back: a week on a wide screen, a day on a phone.
+function stepCal(n) {
+  calSel = addDays(calSel, n * (wide() ? 7 : 1));
+  if (calSel < START) calSel = START;
+  render();
+}
+// On a phone, swipe the day sideways to change it.
+let swipe = null;
+$("#main").addEventListener("touchstart", (e) => {
+  swipe = e.touches.length === 1 && !wide() && e.target.closest(".wk") ? { x: e.touches[0].clientX, y: e.touches[0].clientY } : null;
+}, { passive: true });
+$("#main").addEventListener("touchend", (e) => {
+  if (!swipe) return;
+  const dx = e.changedTouches[0].clientX - swipe.x, dy = e.changedTouches[0].clientY - swipe.y;
+  swipe = null;
+  if (Math.abs(dx) > 60 && Math.abs(dx) > 2 * Math.abs(dy)) stepCal(dx < 0 ? 1 : -1);
+}, { passive: true });
 
 function renderWeek() {
   loadEvents();
@@ -984,7 +1043,9 @@ function renderTrends() {
     const sessions = Object.values(days);
     let m = trendMetric, fallback = false;
     if (sessions.every((s) => sessionMetric(s, m) === null)) { m = "reps"; fallback = true; }
-    const pts = sessions.filter((s) => sessionMetric(s, m) !== null).map((s) => ({ date: s.date, v: sessionMetric(s, m),
+    // Incline bench starts over at the switch to dumbbells, since barbell totals don't compare.
+    const since0 = /incline bench press/i.test(name) && sessions.at(-1).date >= INCLINE_DUMBBELLS_FROM ? INCLINE_DUMBBELLS_FROM : "";
+    const pts = sessions.filter((s) => s.date >= since0 && sessionMetric(s, m) !== null).map((s) => ({ date: s.date, v: sessionMetric(s, m),
       tip: `${shortDate(s.date)}: ${esc(fmtMetric(sessionMetric(s, m), m))}<br>${esc(s.entries.map(detail).join(" · "))}` }));
     // New bests: sessions that beat every earlier one on Est. 1RM (or reps without a weight).
     let top = -1, bestAt = 0;
@@ -996,8 +1057,17 @@ function renderTrends() {
     });
     const since = sessions.length - 1 - bestAt;
     const stall = since >= STALL ? `No new best in ${since} sessions (best: ${shortDate(sessions[bestAt].date)}). Try a lighter week or a different rep range.` : "";
-    return { name, sessions, pts, m, fallback, stall, last: sessions.at(-1).date };
+    return { name, sessions, pts, m, fallback, stall, switched: since0 && sessions[0].date < since0, last: sessions.at(-1).date };
   }).sort((a, b) => b.last.localeCompare(a.last) || a.name.localeCompare(b.name));
+
+  // Sets per main muscle: this week, last week, and the average of the last 4 full weeks.
+  const thisWeek = sow(today), weekSets = (g, back) => {
+    const from = new Date(thisWeek); from.setDate(from.getDate() - 7 * back);
+    const a = iso(from), b = addDays(a, 7);
+    return lifts.filter((e) => e.date >= a && e.date < b && muscleOf(e.name) === g).reduce((n, e) => n + e.sets.filter(Boolean).length, 0);
+  };
+  const muscleRows = [...MUSCLES.map(([g]) => g), "Other"].map((g) => [g, ...[0, 1, 2, 3, 4].map((k) => weekSets(g, k))])
+    .filter(([g, ...n]) => g !== "Other" || n.some(Boolean));
 
   const tile = (label, val) => `<div class="card tile"><div class="sub">${label}</div><div class="val">${val}</div></div>`;
   let html = `<div class="row"><div class="date" style="flex:1">Since ${fmt(START, { month: "short", day: "numeric", year: "numeric" })}</div></div>
@@ -1009,6 +1079,10 @@ function renderTrends() {
       <details><summary>Table</summary><table><tr><th>Week of</th><th>Lifting days</th><th>Muay Thai</th></tr>
         ${weeks.map((w) => `<tr><td>${shortDate(w.start)}</td><td>${w.lift}</td><td>${w.mt}</td></tr>`).join("")}</table></details>
     </div>
+    <div class="card wide"><div class="name">Sets per week by muscle</div>
+      <div class="sub">Each exercise counts toward its main muscle only.</div>
+      <table class="nums"><tr><th>Muscle</th><th>This week</th><th>Last week</th><th>4-week avg</th></tr>
+        ${muscleRows.map(([g, now, ...past]) => `<tr><td>${g}</td><td>${now}</td><td>${past[0]}</td><td>${+(past.reduce((a, b) => a + b, 0) / 4).toFixed(1)}</td></tr>`).join("")}</table></div>
     <div class="row"><div class="section" style="flex:1;margin:0">Exercises</div>
       <div class="seg">${Object.entries(METRICS).map(([k, v]) => `<button data-act="metric" data-m="${k}" class="${k === trendMetric ? "on" : ""}">${v}</button>`).join("")}</div></div>`;
   if (!exercises.length) return html + `<div class="empty">Check off some exercises and their history shows up here.</div>`;
@@ -1020,7 +1094,7 @@ function renderTrends() {
     const delta = x.pts.length > 1 ? `<span class="delta ${diff > 0 ? "up" : ""}">${diff > 0 ? "▲ +" : diff < 0 ? "▼ " : ""}${diff ? fmtMetric(diff, x.m) : "No change"}</span>` : "";
     return `<div class="card">
       <div class="row"><div class="name" style="flex:1">${esc(x.name)}</div>${delta}</div>
-      <div class="sub">${x.fallback ? "Best set (bodyweight) · " : ""}${x.sessions.length} session${x.sessions.length > 1 ? "s" : ""}${x.pts.length > 1 ? ` · since ${shortDate(first.date)}` : ""}</div>
+      <div class="sub">${x.fallback ? "Best set (bodyweight) · " : ""}${x.sessions.length} session${x.sessions.length > 1 ? "s" : ""}${x.pts.length > 1 ? ` · ${x.switched ? "charted " : ""}since ${shortDate(first.date)}${x.switched ? ", when you switched to dumbbells" : ""}` : ""}</div>
       ${x.stall ? `<div class="stall">${x.stall}</div>` : ""}
       ${lineChart(x.pts, W)}
       <details><summary>Sessions</summary><table><tr><th>Date</th><th>Per side</th><th>Reps</th><th>${LABELS[x.m]}</th></tr>
@@ -1124,8 +1198,10 @@ $("#main").addEventListener("click", (e) => {
   if (act === "move") {
     const { date, orig } = b.dataset, t = +b.dataset.t;
     moving = { kind: kindOf(t), orig, from: date, to: date, time: startTime({ t, orig }) };
-    return render();
+    render();
+    return $(".mover").scrollIntoView({ block: "nearest" });
   }
+  if (act === "skip") return skipWorkout(b);
   if (act === "moveday") { moving.to = b.dataset.date; return render(); }
   if (act === "movecancel") { moving = null; return render(); }
   if (act === "movego") return moveWorkout();
@@ -1136,11 +1212,7 @@ $("#main").addEventListener("click", (e) => {
     try { localStorage.setItem("gains-brain-calview", calView); } catch {}
     return render();
   }
-  if (act === "calstep") { // a week on a wide screen, a day on a phone
-    calSel = addDays(calSel, +b.dataset.d * (wide() ? 7 : 1));
-    if (calSel < START) calSel = START;
-    return render();
-  }
+  if (act === "calstep") return stepCal(+b.dataset.d);
   if (act === "event") { // pick the day; for a workout, open its Move panel
     const { date, kind } = b.dataset, p = kind && date >= START && plansFor(date).find(({ t }) => kindOf(t) === kind);
     calSel = date;
