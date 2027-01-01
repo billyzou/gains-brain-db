@@ -23,7 +23,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(HERE, "data.json")
 SEED = os.path.join(HERE, "seed.json")
 CAL_URL = os.path.join(HERE, "calendar_url.txt")
-BACKUP_DIR = os.environ.get("GAINS_BACKUP_DIR", "/Volumes/SSD/gains-brain")
+BACKUP_DIR = os.environ.get("GAINS_BACKUP_DIR", os.path.expanduser("~/gains-brain-backups"))
 WORKOUT_TITLE = re.compile(r"^billy (lifting|muay thai)\b", re.I)
 STATIC = {  # files besides index.html the page can load, with their content types
     "/manifest.webmanifest": "application/manifest+json",
@@ -53,8 +53,7 @@ def backup():
     if not os.path.exists(DATA):
         return
     try:
-        if not os.path.isdir(BACKUP_DIR):
-            os.mkdir(BACKUP_DIR)  # not makedirs: fails if the drive isn't mounted
+        os.makedirs(BACKUP_DIR, exist_ok=True)
         path = os.path.join(BACKUP_DIR, "data-%s.json" % date.today().isoformat())
         with open(path + ".tmp", "wb") as f:
             f.write(read_data())

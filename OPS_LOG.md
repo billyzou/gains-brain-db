@@ -6,4 +6,5 @@ Manual changes to the saved data, newest first: why, what was run, how it was ch
 
 - **Why:** Belt squats on Oct 20, Nov 17 and Dec 1 had reps entered but were never checked off (confirmed done). Separately, add-on exercises used to stay in `extras` after being logged; the app now removes them when checked off, so the old ones would have shown up as "Not checked off".
 - **What was run:** a one-off script through `/api/data` that moved the three belt squat drafts into the log and removed 19 add-ons whose exercise was already logged that day. Two were kept to decide on in the app: Wrist Curls on Dec 6 and the second Bench Press on Dec 24.
-- **Checked:** rehearsed on a copy first; afterwards the log has all 6 belt squat sessions. The data from before is in `/Volumes/SSD/gains-brain/data-2027-01-01-before-cleanup.json`.
+- **Run twice:** an old open copy of the app saved over the first run seconds later (it held no new workouts). Re-run after the server restart, which now refuses saves from old copies.
+- **Checked:** rehearsed on a copy first; afterwards the log has all 6 belt squat sessions. The data from before is in `~/gains-brain-backups/data-2027-01-01-before-cleanup.json`.

@@ -23,7 +23,7 @@ On iPhone, open it in Safari and tap Share → Add to Home Screen. It opens full
 ## Saving and backups
 
 - Edits are kept in the browser until the server has them, so an open page works offline and syncs later. Edits from two devices are combined.
-- Every save also updates that day's copy in `/Volumes/SSD/gains-brain` (set `GAINS_BACKUP_DIR` to change it). To restore, stop the server and copy one over `data.json`.
+- Every save also updates that day's copy in `~/gains-brain-backups` (set `GAINS_BACKUP_DIR` to change it). To restore, stop the server and copy one over `data.json`.
 - `/api/health` returns 500 if the last backup failed.
 
 ## Files
