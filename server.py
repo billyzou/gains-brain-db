@@ -18,7 +18,7 @@ import threading
 import time
 import urllib.parse
 import urllib.request
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from zoneinfo import ZoneInfo
 
@@ -87,6 +87,18 @@ class Handler(SimpleHTTPRequestHandler):
             self.send_response(500 if _backup["error"] else 200)
             self.end_headers()
             self.wfile.write((_backup["error"] or "ok").encode())
+        elif self.path.startswith("/api/events?"):
+            q = dict(urllib.parse.parse_qsl(self.path.split("?", 1)[1]))
+            try:
+                first, days = date.fromisoformat(q["from"]), min(int(q["days"]), 42)
+            except (KeyError, ValueError):
+                return self.send_error(400, "invalid request")
+            body = json.dumps(calendar_events(first, first + timedelta(days))).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
         elif self.path == "/api/schedule":
             body = json.dumps(schedule()).encode()
             self.send_response(200)
@@ -249,15 +261,96 @@ def move(q):
     return {"ok": True, "schedule": schedule()}
 
 
+def fetch_events():
+    with open(CAL_URL) as f:
+        url = f.read().strip()
+    with urllib.request.urlopen(url, timeout=10) as r:
+        return parse_ics(r.read().decode("utf-8"))
+
+
+def wall_time(params, value):
+    """An iCal date/datetime as this computer's clock would show it (midnight for a date)."""
+    if params.get("VALUE") == "DATE" or len(value) == 8:
+        return datetime.combine(local_date(params, value), datetime.min.time())
+    return local_datetime(params, value).replace(tzinfo=None)
+
+
+def repeats(rule, start, last):
+    """Start times of a repeating event up to a date. None for rules other than plain daily or weekly ones."""
+    r = dict(p.split("=", 1) for p in rule.split(";"))
+    codes = ["MO", "TU", "WE", "TH", "FR", "SA", "SU"]
+    by = r["BYDAY"].split(",") if "BYDAY" in r else None
+    if r["FREQ"] not in ("DAILY", "WEEKLY") or set(r) - {"FREQ", "INTERVAL", "COUNT", "UNTIL", "BYDAY", "WKST"} or set(by or []) - set(codes):
+        return None
+    weekly, step, count = r["FREQ"] == "WEEKLY", int(r.get("INTERVAL", 1)), int(r.get("COUNT", 0))
+    until = wall_time({}, r["UNTIL"]) if "UNTIL" in r else datetime.max
+    if len(r.get("UNTIL", "")) == 8:
+        until += timedelta(days=1, seconds=-1)
+    by = by or ([codes[start.weekday()]] if weekly else codes)
+    week0 = start.date() - timedelta((start.weekday() - codes.index(r.get("WKST", "MO"))) % 7)
+    out, t = [], start
+    while t.date() <= last and t <= until and not (count and len(out) == count):
+        n = (t.date() - week0).days // 7 if weekly else (t - start).days
+        if codes[t.weekday()] in by and n % step == 0:
+            out.append(t)
+        t += timedelta(1)
+    return out
+
+
+def calendar_events(first, last):
+    """Everything in the calendar from first up to (not including) last, for the week and day views.
+
+    The app has no login, so only workouts keep their name and place; the rest are sent as "Busy".
+    """
+    if not os.path.exists(CAL_URL):
+        return {"ok": False, "error": "not set up yet"}
+    try:
+        events = fetch_events()
+    except Exception as e:
+        return {"ok": False, "error": "couldn't reach calendar (%s)" % type(e).__name__}
+    # Occurrences of repeating events that were deleted, or changed (those are events of their own).
+    gone = set()
+    for ev in events:
+        uid = ev["UID"][0][1]
+        if "RECURRENCE-ID" in ev:
+            gone.add((uid, local_date(*ev["RECURRENCE-ID"][0])))
+        for params, value in ev.get("EXDATE", []):
+            gone.update((uid, local_date(params, v)) for v in value.split(","))
+    out, skipped = [], 0
+    for ev in events:
+        if ev.get("STATUS", [({}, "")])[0][1].upper() == "CANCELLED":
+            continue
+        text = lambda key: re.sub(r"\\(.)", lambda m: " " if m.group(1) in "nN" else m.group(1), ev.get(key, [({}, "")])[0][1])
+        title, start = text("SUMMARY"), wall_time(*ev["DTSTART"][0])
+        all_day = ev["DTSTART"][0][0].get("VALUE") == "DATE"
+        length = wall_time(*ev["DTEND"][0]) - start if "DTEND" in ev else timedelta(days=1 if all_day else 0)
+        starts = [start]
+        if "RRULE" in ev and "RECURRENCE-ID" not in ev:
+            starts = repeats(ev["RRULE"][0][1], start, last + timedelta(21))  # past the end: a moved one may land in range
+            if starts is None:
+                skipped += 1
+                continue
+            starts = [t for t in starts if (ev["UID"][0][1], t.date()) not in gone]
+        workout = WORKOUT_TITLE.match(title)
+        for t in starts:
+            if workout:  # a move just made in the app, which the feed may not show yet
+                orig = local_date(*ev["RECURRENCE-ID"][0]) if "RECURRENCE-ID" in ev else t.date()
+                m = _moved.get((kind(title), orig.isoformat()))
+                if m and time.time() < m[1]:
+                    t = datetime.fromisoformat(m[0]["to"] + "T" + m[0]["time"])
+            end = t + length
+            if t.date() < last and (end.date() > first or (end.date() == first and end.time() != datetime.min.time()) or t.date() >= first):
+                out.append({"title": title if workout else "Busy", "start": t.isoformat()[:16], "end": end.isoformat()[:16], "allDay": all_day,
+                            "where": text("LOCATION") if workout else "", "kind": kind(title) if workout else ""})
+    return {"ok": True, "events": sorted(out, key=lambda e: e["start"]), "skipped": skipped}
+
+
 def feed():
     """Workouts moved or deleted in the calendar, keyed by their original weekday, and usual start times."""
     if not os.path.exists(CAL_URL):
         return {"ok": False, "error": "not set up yet"}
     try:
-        with open(CAL_URL) as f:
-            url = f.read().strip()
-        with urllib.request.urlopen(url, timeout=10) as r:
-            events = parse_ics(r.read().decode("utf-8"))
+        events = fetch_events()
     except Exception as e:
         return _cache["body"] or {"ok": False, "error": "couldn't reach calendar (%s)" % type(e).__name__}
 

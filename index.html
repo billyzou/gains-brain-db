@@ -147,6 +147,40 @@ try { if (localStorage.getItem("gains-brain-theme") === "dark") { document.docum
   footer button { flex: 1; border: 0; background: none; color: var(--muted); font: inherit;
     font-weight: 600; padding: 10px; border-radius: 10px; }
   footer button.on { background: var(--chip); color: var(--text); }
+  /* Week view. On a phone only the selected day's column shows, under a strip of days. */
+  .wk { padding: 0; overflow: clip; } /* not hidden, which would let the page squash it in a short window */
+  .wk-head, .wk-all, .wk-body { display: grid; grid-template-columns: 52px minmax(0, 1fr); }
+  .wk-head { grid-template-columns: repeat(7, 1fr); border-bottom: 1px solid var(--line); }
+  .wk-head .gut { display: none; }
+  .wk-head button { border: 0; background: none; color: var(--muted); font: inherit; font-size: 12px; padding: 8px 0; }
+  .wk-head b { display: grid; place-items: center; width: 32px; height: 32px; margin: 2px auto 0; border-radius: 50%;
+    font-size: 17px; font-weight: 600; color: var(--text); }
+  .wk-head .today b { color: var(--accent); }
+  .wk-head .sel b { background: var(--text); color: var(--bg); }
+  .wk-head .today.sel b { background: var(--accent); color: var(--accent-text); }
+  .wk-all { border-bottom: 1px solid var(--line); }
+  .wk-all .col { padding: 3px 2px; }
+  .ad { background: var(--chip); border-radius: 6px; padding: 2px 6px; font-size: 12px; white-space: nowrap; overflow: hidden;
+    text-overflow: ellipsis; }
+  .ad + .ad { margin-top: 2px; }
+  .wk-body { background-image: linear-gradient(var(--line) 1px, transparent 1px); }
+  .wk-body .gut { position: relative; background: var(--card); }
+  .wk-body .gut span { position: absolute; right: 6px; font-size: 11px; line-height: 16px; color: var(--muted); white-space: nowrap; }
+  .wk-body .col { position: relative; border-left: 1px solid var(--line); }
+  .wk-body .col:not(.sel), .wk-all .col:not(.sel) { display: none; }
+  .ev { position: absolute; overflow: hidden; text-align: left; border: 0; border-left: 3px solid var(--muted); border-radius: 6px;
+    padding: 3px 5px; font: inherit; font-size: 12px; line-height: 1.25; color: var(--text); background: var(--chip);
+    display: flex; flex-direction: column; justify-content: flex-start; box-shadow: 0 0 0 1px var(--card); }
+  .ev b { font-weight: 650; }
+  .ev span { display: block; color: var(--muted); }
+  .ev.short { display: block; white-space: nowrap; text-overflow: ellipsis; padding: 1px 5px; }
+  .ev.short span { display: inline; }
+  .ev.lift { border-color: var(--s1); background: color-mix(in srgb, var(--s1) 20%, var(--card)); }
+  .ev.mt { border-color: var(--s2); background: color-mix(in srgb, var(--s2) 20%, var(--card)); }
+  .now { position: absolute; left: 0; right: 0; border-top: 2px solid var(--danger); pointer-events: none; }
+  .now::before { content: ""; position: absolute; left: -5px; top: -6px; width: 10px; height: 10px; border-radius: 50%; background: var(--danger); }
+  .wide-only { display: none; }
+  .calview .seg button span { pointer-events: none; }
   .cal-side { display: contents; } /* the calendar's day details; a column of its own on desktop */
 
   /* Trends */
@@ -208,6 +242,13 @@ try { if (localStorage.getItem("gains-brain-theme") === "dark") { document.docum
     .log { grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); }
     body.cal main { grid-template-columns: minmax(320px, 420px) 1fr; align-items: start; gap: 24px; }
     .cal-side { display: grid; gap: 12px; align-content: start; }
+    .calview, body.cal.week main > * { grid-column: 1 / -1; }
+    body.cal.week main { gap: 14px; }
+    .wk-head, .wk-all, .wk-body { grid-template-columns: 56px repeat(7, minmax(0, 1fr)); }
+    .wk-head .gut { display: block; }
+    .wk-body .col:not(.sel), .wk-all .col:not(.sel) { display: block; }
+    .wide-only { display: inline; }
+    .phone-only { display: none; }
     button:not(:disabled), select { cursor: pointer; }
   }
 </style>
@@ -248,6 +289,9 @@ let data, dayIdx = today.getDay(), weekOffset = 0, view = "plan", editing = fals
 let sched = { moves: [], retimes: [], cancels: [], times: {} }, schedErr = "";
 let moving = null; // the open Move panel: { kind, orig, from, to, time, busy, error }
 let calMonth = new Date(today.getFullYear(), today.getMonth(), 1), calSel = todayStr;
+let calView = "week"; // or "month"; on a phone, "week" shows one day at a time
+try { calView = localStorage.getItem("gains-brain-calview") || calView; } catch {}
+let events = null; // calendar events loaded for the week view: { from, to, list, skipped, error }
 
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
@@ -472,6 +516,7 @@ function logSection(date) {
 function render() {
   document.body.classList.toggle("editing", editing);
   for (const v of ["plan", "cal", "trends"]) document.body.classList.toggle(v, view === v);
+  document.body.classList.toggle("week", view === "cal" && calView === "week");
   $("#edit").textContent = editing ? "Done" : "Edit";
   $("#edit").classList.toggle("primary", editing);
   document.querySelectorAll("#tabs button").forEach((b) => b.classList.toggle("on", b.dataset.v === view));
@@ -543,6 +588,7 @@ async function moveWorkout() {
       if (out.schedule.ok) sched = out.schedule;
       moving = null;
       // Follow the workout to its new day.
+      if (events) { view === "cal" ? loadEvents(true) : (events = null); }
       if (view === "cal") { calSel = m.to; calMonth = new Date(parse(m.to).getFullYear(), parse(m.to).getMonth(), 1); }
       else { weekOffset = Math.max(minOffset, Math.min(1, Math.round((sow(parse(m.to)) - sow(today)) / 6048e5))); dayIdx = parse(m.to).getDay(); }
     } else m.error = out.error;
@@ -683,7 +729,96 @@ function renderPlan() {
   return html;
 }
 
+// ---- Week view (one day at a time on a phone) ----
+const addDays = (s, n) => { const d = parse(s); d.setDate(d.getDate() + n); return iso(d); };
+const wide = () => matchMedia("(min-width: 900px)").matches;
+
+// Load the selected week and its neighbors, unless they're already here.
+async function loadEvents(force) {
+  const week = iso(sow(parse(calSel)));
+  if (!force && events && week >= events.from && addDays(week, 7) <= events.to) return;
+  const mine = events = { from: addDays(week, -7), to: addDays(week, 14), list: [], skipped: 0, error: "", loading: true };
+  try {
+    const r = await fetch(`/api/events?from=${mine.from}&days=21`, { cache: "no-store" });
+    const out = r.ok ? await r.json() : { error: "couldn't load events" };
+    if (out.ok) { mine.list = out.events; mine.skipped = out.skipped; } else mine.error = out.error;
+  } catch { mine.error = "couldn't reach server"; }
+  mine.loading = false;
+  if (events === mine && view === "cal" && calView === "week" && !moving) render();
+}
+
+const HOUR = 44; // px per hour
+// "9:30 – 11:30 AM": no ":00", and AM/PM once if both ends share it.
+function span(a, b) {
+  const [s, e] = [a, b].map((t) => clock(t).replace(":00", ""));
+  return `${s.slice(-2) === e.slice(-2) ? s.slice(0, -2).trim() : s} – ${e}`;
+}
+// One day's timed events as { e, from, to } in minutes, side by side where they overlap.
+function dayLayout(date) {
+  const min = (s) => s.slice(0, 10) < date ? 0 : s.slice(0, 10) > date ? 1440 : +s.slice(11, 13) * 60 + +s.slice(14);
+  const items = events.list.filter((e) => !e.allDay && e.start.slice(0, 10) <= date && (e.end > date + "T00:00" || e.start >= date + "T00:00"))
+    .map((e) => ({ e, from: min(e.start), to: Math.max(min(e.end), min(e.start) + 30) })).sort((a, b) => a.from - b.from || b.to - a.to);
+  let group = [], end = 0;
+  const close = () => { const n = Math.max(0, ...group.map((x) => x.lane + 1)); group.forEach((x) => (x.lanes = n)); group = []; };
+  for (const x of items) {
+    if (x.from >= end) close();
+    x.lane = 0;
+    while (group.some((y) => y.lane === x.lane && y.to > x.from)) x.lane++;
+    group.push(x);
+    end = Math.max(group.length > 1 ? end : 0, x.to);
+  }
+  close();
+  return items;
+}
+const isDone = (date, kind) => date <= todayStr && logFor(date).some((e) => kind === "lifting" ? e.weight !== undefined : isAuto(e.name));
+
+function renderWeek() {
+  loadEvents();
+  const first = iso(sow(parse(calSel))), days = DAYS.map((_, i) => addDays(first, i)), plans = days.map(dayLayout);
+  const all = plans.flat();
+  const h0 = Math.min(8, ...all.map((x) => Math.floor(x.from / 60))), h1 = Math.min(24, Math.max(21, ...all.map((x) => Math.ceil(x.to / 60))));
+  const cls = (d) => `col ${d === calSel ? "sel" : ""} ${d === todayStr ? "today" : ""}`;
+  const now = new Date(), nowY = (now.getHours() + now.getMinutes() / 60 - h0) * HOUR;
+  const css = { lifting: "lift", "muay thai": "mt" };
+  const block = ({ e, from, to, lane, lanes }, d) => {
+    const time = span(e.start.slice(11), e.end.slice(11)), done = e.kind && isDone(d, e.kind) ? "✓ " : "";
+    return `<button class="ev ${css[e.kind] || ""} ${to - from <= 45 ? "short" : ""}" data-act="event" data-date="${d}" data-kind="${e.kind}"
+      style="top:${(from / 60 - h0) * HOUR}px;height:${(to - from) / 60 * HOUR - 2}px;left:${lane / lanes * 100}%;width:calc(${100 / lanes}% - 2px)"
+      title="${esc([e.title, time, e.where].filter(Boolean).join("\n"))}"><b>${done}${esc(e.title)}</b> <span>${time}</span></button>`;
+  };
+  const allDay = days.map((d) => events.list.filter((e) => e.allDay && e.start.slice(0, 10) <= d && e.end.slice(0, 10) > d));
+  const a = parse(first), b = parse(days[6]), mon = (d) => d.toLocaleDateString(undefined, { month: "short" });
+  const label = `${mon(a)}${a.getFullYear() !== b.getFullYear() ? ` ${a.getFullYear()}` : ""}${a.getMonth() !== b.getMonth() ? ` – ${mon(b)}` : ""} ${b.getFullYear()}`;
+  return `<div class="row">
+      <button class="btn" data-act="calstep" data-d="-1" aria-label="Back" ${(wide() ? first : calSel) <= START ? "disabled" : ""}>‹</button>
+      <div class="month">${label}</div>
+      <button class="btn" data-act="cal" data-date="${todayStr}">Today</button>
+      <button class="btn" data-act="calstep" data-d="1" aria-label="Forward">›</button>
+    </div>
+    ${events.error ? `<div class="empty">Calendar: ${esc(events.error)}</div>` : ""}
+    ${events.skipped ? `<div class="empty">Not shown: ${events.skipped} event(s) that repeat in a way this view can't draw</div>` : ""}
+    <div class="card wide wk">
+      <div class="wk-head"><div class="gut"></div>${days.map((d, i) => `<button class="${cls(d)}" data-act="cal" data-date="${d}">${DAYS[i]}<b>${parse(d).getDate()}</b></button>`).join("")}</div>
+      ${allDay.some((x) => x.length) ? `<div class="wk-all"><div class="gut"></div>${days.map((d, i) => `<div class="${cls(d)}">${allDay[i].map((e) => `<div class="ad" title="${esc(e.title)}">${esc(e.title)}</div>`).join("")}</div>`).join("")}</div>` : ""}
+      <div class="wk-body" style="height:${(h1 - h0) * HOUR}px;background-size:100% ${HOUR}px">
+        <div class="gut">${Array.from({ length: h1 - h0 }, (_, i) => i ? `<span style="top:${i * HOUR - 8}px">${clock(`${String(h0 + i).padStart(2, "0")}:00`).replace(":00", "")}</span>` : "").join("")}</div>
+        ${days.map((d, i) => `<div class="${cls(d)}">${plans[i].map((x) => block(x, d)).join("")}${d === todayStr && nowY > 0 && nowY < (h1 - h0) * HOUR ? `<div class="now" style="top:${nowY}px"></div>` : ""}</div>`).join("")}
+      </div>
+      ${events.loading ? `<div class="empty" style="padding:8px">Loading events…</div>` : ""}
+    </div>`;
+}
+
+const daySide = () => `<div class="cal-side">
+    <div class="date">${fmt(calSel, { weekday: "long", month: "short", day: "numeric", year: "numeric" })}</div>
+    ${calNotes(calSel)}
+    ${plannedSection(calSel)}
+    <div class="section">Log</div>
+    ${logSection(calSel)}
+    </div>`;
+
 function renderCal() {
+  const toggle = `<div class="row calview"><div class="seg">${["week", "month"].map((v) => `<button data-act="calview" data-v="${v}" class="${v === calView ? "on" : ""}">${v === "month" ? "Month" : `<span class="wide-only">Week</span><span class="phone-only">Day</span>`}</button>`).join("")}</div></div>`;
+  if (calView === "week") return toggle + renderWeek() + daySide();
   const y = calMonth.getFullYear(), m = calMonth.getMonth();
   const counts = {};
   let cells = DAYS.map((d) => `<div class="dow">${d[0]}</div>`).join("");
@@ -695,21 +830,14 @@ function renderCal() {
     const cls = [counts[s] && "has", planned && "plan", s === todayStr && "today", s === calSel && "sel", s > todayStr && "future"].filter(Boolean).join(" ");
     cells += `<button class="${cls}" data-act="cal" data-date="${s}">${d}</button>`;
   }
-  return `<div class="card">
+  return toggle + `<div class="card">
       <div class="row" style="margin-bottom:10px">
         <button class="btn" data-act="month" data-d="-1" aria-label="Previous month" ${iso(calMonth) <= START ? "disabled" : ""}>‹</button>
         <div class="month">${calMonth.toLocaleDateString(undefined, { month: "long", year: "numeric" })}</div>
         <button class="btn" data-act="month" data-d="1" aria-label="Next month">›</button>
       </div>
       <div class="cal-grid">${cells}</div>
-    </div>
-    <div class="cal-side">
-    <div class="date">${fmt(calSel, { weekday: "long", month: "short", day: "numeric", year: "numeric" })}</div>
-    ${calNotes(calSel)}
-    ${plannedSection(calSel)}
-    <div class="section">Log</div>
-    ${logSection(calSel)}
-    </div>`;
+    </div>` + daySide();
 }
 
 function plannedSection(date) {
@@ -1002,6 +1130,24 @@ $("#main").addEventListener("click", (e) => {
   if (act === "movecancel") { moving = null; return render(); }
   if (act === "movego") return moveWorkout();
   if (act === "cal") { calSel = b.dataset.date; return render(); }
+  if (act === "calview") {
+    calView = b.dataset.v;
+    calMonth = new Date(parse(calSel).getFullYear(), parse(calSel).getMonth(), 1);
+    try { localStorage.setItem("gains-brain-calview", calView); } catch {}
+    return render();
+  }
+  if (act === "calstep") { // a week on a wide screen, a day on a phone
+    calSel = addDays(calSel, +b.dataset.d * (wide() ? 7 : 1));
+    if (calSel < START) calSel = START;
+    return render();
+  }
+  if (act === "event") { // pick the day; for a workout, open its Move panel
+    const { date, kind } = b.dataset, p = kind && date >= START && plansFor(date).find(({ t }) => kindOf(t) === kind);
+    calSel = date;
+    moving = p && sched.canMove ? { kind, orig: p.orig, from: date, to: date, time: startTime(p) } : null;
+    render();
+    return $(".mover")?.scrollIntoView({ block: "center", behavior: "smooth" });
+  }
   if (act === "metric") { trendMetric = b.dataset.m; return render(); }
   if (act === "week") { data.week = b.dataset.w; data.weekAnchor = iso(weekStart()); save(); return render(); }
   if (act === "month") {
@@ -1085,7 +1231,7 @@ $("#refresh").addEventListener("click", async () => {
   const b = $("#refresh"), icon = b.firstElementChild;
   if (b.classList.contains("spin")) return;
   b.classList.add("spin");
-  await loadSchedule();
+  await Promise.all([loadSchedule(), view === "cal" && calView === "week" ? loadEvents(true) : (events = null)]);
   b.classList.remove("spin");
   icon.textContent = schedErr ? "!" : "✓";
   render();

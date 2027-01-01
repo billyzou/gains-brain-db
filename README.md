@@ -20,6 +20,10 @@ Then open the printed address on your phone (same Wi-Fi). Needs Python 3.9+ and 
 
 On iPhone, open it in Safari and tap Share → Add to Home Screen. It opens full-screen like an app.
 
+## Calendar
+
+The Calendar tab shows everything in the calendar at `calendar_url.txt`, as a week on a wide screen and one day at a time on a phone, or as a month of workouts. Tap a workout to move it. The app has no login, so only workouts show by name; the server sends everything else as "Busy". Events that repeat other than daily or weekly aren't drawn, and the page says how many.
+
 ## Moving workouts
 
 Tap **Move** on a workout to change its day or time. Only that one occurrence changes in Google Calendar. This needs `calendar_url.txt` and a small script in your Google account; until both are set up, the Move button is hidden.
