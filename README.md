@@ -20,6 +20,12 @@ Then open the printed address on your phone (same Wi-Fi). Needs Python 3.9+ and 
 
 On iPhone, open it in Safari and tap Share → Add to Home Screen. It opens full-screen like an app.
 
+## Saving and backups
+
+- Edits are kept in the browser until the server has them, so an open page works offline and syncs later. Edits from two devices are combined.
+- Every save also updates that day's copy in `/Volumes/SSD/gains-brain` (set `GAINS_BACKUP_DIR` to change it). To restore, stop the server and copy one over `data.json`.
+- `/api/health` returns 500 if the last backup failed.
+
 ## Files
 
 - `index.html`: the app
@@ -29,4 +35,5 @@ On iPhone, open it in Safari and tap Share → Add to Home Screen. It opens full
 - `docs/logo.svg`, `docs/screenshots/`: the logo and screenshots above
 - `seed.json`: the starting plan, used when `data.json` doesn't exist yet
 - `data.json`: your plan and log (created on first save, not in git). See `data.example.json` for the format.
+- `OPS_LOG.md`: one-off fixes made by hand to the saved data
 - `calendar_url.txt`: optional Google Calendar secret iCal address (not in git). Copy `calendar_url.example.txt` and paste in your own.

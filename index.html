@@ -91,10 +91,17 @@ try { if (localStorage.getItem("gains-brain-theme") === "dark") { document.docum
   .sets select { width: 64px; padding: 10px 0; font: inherit; font-size: 18px; color: var(--text); background: var(--bg);
     border: 1px solid var(--line); border-radius: 10px; text-align: center; text-align-last: center;
     -webkit-appearance: none; appearance: none; }
+  .sets select.ghost { color: var(--muted); }
+  .sets select option { color: var(--text); }
   .sets select:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
   .addset { width: 48px; border: 1px dashed var(--line); background: none; color: var(--muted);
     border-radius: 10px; font-size: 20px; }
   .prev { margin-top: 10px; font-size: 13px; color: var(--muted); }
+  .goup { width: 100%; margin-top: 8px; padding: 10px 12px; border: 0; border-radius: 10px; text-align: left;
+    background: var(--done-soft); color: var(--done); font: inherit; font-size: 15px; font-weight: 650; }
+  .goup span { font-size: 13px; font-weight: 400; margin-left: 4px; }
+  .late { margin-top: 12px; }
+  .stall { margin-top: 8px; padding: 8px 10px; border-radius: 10px; background: var(--chip); font-size: 13px; }
   .check { flex: none; width: 40px; height: 40px; border-radius: 50%; border: 2px solid var(--line);
     background: none; color: transparent; font-size: 20px; font-weight: 700; }
   .check.on { background: var(--done); border-color: var(--done); color: #fff; }
@@ -292,53 +299,146 @@ async function loadSchedule() {
   } catch { schedErr = "couldn't reach server"; }
 }
 
+// Saving: every edit goes to this browser first, then to the server. Until the server has it,
+// `dirty` stays set (even across page loads) and sync keeps retrying. `base` is the server copy
+// these edits started from, so edits from two devices can be combined.
+const CACHE = "gains-brain-sync";
+let base, version, dirty = false, syncing = false;
+const stash = () => localStorage.setItem(CACHE, JSON.stringify({ data, base, version, dirty }));
+
+// Combine my edits with the server's: whatever only one side changed is kept. The log merges
+// entry by entry; anything else changed on both sides keeps mine.
+function merge(b, m, t, key) {
+  const s = JSON.stringify, isObj = (x) => x && typeof x === "object" && !Array.isArray(x);
+  if (s(m) === s(b)) return t;
+  if (s(t) === s(b)) return m;
+  if (key === "log") {
+    const was = new Set(b.map(s)), mine = new Set(m.map(s)), theirs = new Set(t.map(s));
+    return [...t.filter((e) => mine.has(s(e)) || !was.has(s(e))), ...m.filter((e) => !was.has(s(e)) && !theirs.has(s(e)))];
+  }
+  if (!isObj(m) || !isObj(t)) return m;
+  const out = {};
+  for (const k of new Set([...Object.keys(t), ...Object.keys(m)])) {
+    const v = merge((b || {})[k], m[k], t[k], k);
+    if (v !== undefined) out[k] = v;
+  }
+  return out;
+}
+
+// Get the server's copy and fold in any edits it doesn't have yet.
+async function pull() {
+  const r = await fetch("/api/data", { cache: "no-store" });
+  if (!r.ok) throw new Error(r.status);
+  const d = await r.json();
+  d.log = d.log || [];
+  d.extras = d.extras || {}; // one-off exercises for a single date, until checked off
+  d.drafts = d.drafts || {}; // per-date edits to planned cards, until checked off
+  d.skips = d.skips || {}; // Muay Thai sessions you unchecked, by date
+  d.weekAnchor = d.weekAnchor || iso(sow(today)); // a fresh setup starts with this week
+  data = merge(base, data, d);
+  base = JSON.parse(JSON.stringify(d));
+  version = r.headers.get("ETag");
+  stash();
+}
+
+const OFFLINE = "Offline: changes are kept on this device and will sync";
 async function load() {
-  try {
-    const r = await fetch("/api/data", { cache: "no-store" });
-    data = await r.json();
-  } catch {
-    data = JSON.parse(localStorage.getItem("gains-brain-cache") || "null");
-    toast(data ? "Offline: showing your last loaded copy" : "Can't reach the server");
+  const mine = JSON.parse(localStorage.getItem(CACHE) || "null");
+  if (mine) ({ data, base, version, dirty } = mine);
+  try { await pull(); } catch {
+    toast(data ? OFFLINE : "Can't reach the server");
     if (!data) return;
   }
-  data.log = data.log || [];
-  data.extras = data.extras || {}; // one-off exercises added for a single date
-  data.drafts = data.drafts || {}; // per-date edits to planned cards, until checked off
-  data.skips = data.skips || {}; // Muay Thai sessions you unchecked, by date
-  data.weekAnchor = data.weekAnchor || iso(sow(today)); // a fresh setup starts with this week
   await loadSchedule();
-  localStorage.setItem("gains-brain-cache", JSON.stringify(data));
   render();
+  sync();
 }
 
 function save() {
-  localStorage.setItem("gains-brain-cache", JSON.stringify(data));
+  dirty = true;
+  stash();
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(async () => {
-    try {
-      const r = await fetch("/api/data", { method: "PUT", body: JSON.stringify(data) });
-      toast(r.ok ? "" : "Not saved: the server had a problem");
-    } catch { toast("Not saved: can't reach the server"); }
-  }, 500);
+  saveTimer = setTimeout(sync, 500);
 }
 
-// Most recent logged entry (by date) for an exercise before a date.
-function prevEntry(name, before) {
-  let best;
-  for (const e of data.log) if (e.name === name && e.weight !== undefined && e.date < before && (!best || e.date >= best.date)) best = e;
-  return best;
+async function sync() {
+  if (!dirty || syncing) return;
+  syncing = true;
+  let wait = 15000;
+  try {
+    let r, sent;
+    while (true) {
+      sent = JSON.stringify(data);
+      r = await fetch("/api/data", { method: "PUT", headers: { "If-Match": version }, body: sent });
+      if (r.status !== 409) break;
+      await pull(); // another device saved first
+      render();
+    }
+    if (r.ok) {
+      version = r.headers.get("ETag");
+      base = JSON.parse(sent);
+      dirty = JSON.stringify(data) !== sent; // edited while saving
+      wait = 0;
+    }
+    toast(r.ok ? "" : "Not saved yet: the server had a problem. Retrying");
+  } catch { toast(OFFLINE); }
+  syncing = false;
+  stash();
+  if (dirty) { clearTimeout(saveTimer); saveTimer = setTimeout(sync, wait); }
 }
 
-// What a planned card shows on a date: that day's unsaved edits, else the last logged
-// numbers before that day, else the default plan's numbers.
+// Coming back to the app: send anything unsaved, or pick up changes from another device.
+async function wake() {
+  if (!data || document.hidden) return;
+  if (dirty) return sync();
+  const was = version;
+  try { await pull(); toast(""); } catch { return toast(OFFLINE); }
+  if (version !== was) render();
+}
+document.addEventListener("visibilitychange", wake);
+addEventListener("online", wake);
+
+// An exercise's entries from its most recent day before a date, main working sets (most reps) first.
+function prevEntries(name, before) {
+  const all = data.log.filter((e) => e.name === name && e.weight !== undefined && e.date < before);
+  const last = all.reduce((d, e) => (e.date > d ? e.date : d), "");
+  return all.filter((e) => e.date === last).sort((a, b) => totalReps(b) - totalReps(a));
+}
+const prevEntry = (name, before) => prevEntries(name, before)[0];
+const totalReps = (e) => (e.sets || []).map(parseFloat).filter((n) => !isNaN(n)).reduce((a, b) => a + b, 0);
+
+// Past days' reps that were entered but never checked off.
+function unlogged() {
+  const out = [];
+  for (const [date, d] of Object.entries(data.drafts)) for (const [name, v] of Object.entries(d)) out.push({ date, name, v, week: weekOf(date) });
+  for (const [date, xs] of Object.entries(data.extras)) for (const v of xs) out.push({ date, name: v.name.trim(), v, extra: true });
+  return out.filter((u) => u.date < todayStr && u.name && u.v.sets.some(Boolean)).sort((a, b) => a.date.localeCompare(b.date));
+}
+function dropUnlogged(u) {
+  if (u.extra) data.extras[u.date].splice(data.extras[u.date].indexOf(u.v), 1);
+  else clearDraft(u.date, u.name);
+}
+const logEntry = (date, week, name, v, extra) =>
+  data.log.push({ date, week, name, weight: v.weight, sets: v.sets.filter(Boolean), ...(extra && { extra }) });
+
+// Both of the first two sets reached the top of the rep range last time: the next weight to try.
+// Later sets don't count, since they're often short drop-offs.
+function nextWeight(name, reps, p) {
+  const top = +((reps || planReps(name)).match(/(\d+)\s*$/) || [])[1];
+  const sets = p ? p.sets.slice(0, 2).map(parseFloat) : [];
+  if (!top || sets.length < 2 || !sets.every((n) => n >= top) || isNaN(p.weight) || p.weight === "") return null;
+  return String(+p.weight + 2.5);
+}
+const planReps = (name) => Object.values(data.days).flatMap((d) => [...d.A, ...d.B]).find((ex) => ex.name === name)?.reps || "";
+
+// What a planned card shows on a date: that day's unsaved edits, else the last logged weight
+// (or the default plan's) with empty reps, so only reps you enter get logged.
 function shown(ex, date) {
   const d = data.drafts[date]?.[ex.name];
-  if (d) return { name: ex.name, ...d };
+  if (d) return { name: ex.name, reps: ex.reps, ...d };
   const p = prevEntry(ex.name, date);
-  if (!p) return ex;
-  const sets = [...p.sets];
-  while (sets.length < ex.sets.length) sets.push("");
-  return { name: ex.name, weight: p.weight, sets };
+  return { name: ex.name, reps: ex.reps, weight: p ? p.weight : ex.weight,
+    sets: Array(Math.max(ex.sets.length, p ? p.sets.length : 0)).fill("") };
 }
 
 // Every exercise you've logged with weights or have in a plan, for name suggestions while typing.
@@ -394,14 +494,15 @@ function calNotes(date) {
 // A reps box: a <select>, which iPhone shows as a scroll wheel. 1–50, blank to clear, and any
 // other existing value (like 9.5) kept as an option. An empty box places its blank "–" right
 // above `hint` (the last logged reps), so the wheel opens one flick away from that number.
+// `ghost` is last time's reps for this set, shown in gray as "(10)" while the box is empty.
 const REPS = Array.from({ length: 50 }, (_, k) => String(k + 1));
-function repsPicker(value, j, hint) {
+function repsPicker(value, j, hint, ghost) {
   let opts = REPS;
   for (const v of [value, hint]) if (v && !opts.includes(v)) opts = [...opts, v].sort((a, b) => a - b);
   const at = !value && opts.includes(hint) ? opts.indexOf(hint) : 0;
   const html = opts.map((o) => `<option${o === value ? " selected" : ""}>${o}</option>`);
-  html.splice(at, 0, `<option value=""${value ? "" : " selected"}>–</option>`);
-  return `<select data-f="set" data-j="${j}" aria-label="Reps for set ${j + 1}">${html.join("")}</select>`;
+  html.splice(at, 0, `<option value=""${value ? "" : " selected"}>${ghost ? `(${esc(ghost)})` : "–"}</option>`);
+  return `<select class="${value ? "" : "ghost"}" data-f="set" data-j="${j}" aria-label="Reps for set ${j + 1}">${html.join("")}</select>`;
 }
 // Reps to aim an empty set's wheel at: the same set last time, else the last set logged then,
 // else the bottom of the exercise's rep range.
@@ -428,7 +529,8 @@ function totalLb(name, weight, date) {
 const totalText = (name, weight, date) => { const t = totalLb(name, weight, date); return t === null ? "" : `Total ${t} lb`; };
 
 function exBody(ex, date, aside = "") {
-  const p = ex.name && prevEntry(ex.name, date);
+  const ps = ex.name ? prevEntries(ex.name.trim(), date) : [], p = ps[0];
+  const next = !editing && p && ex.weight === p.weight && nextWeight(ex.name.trim(), ex.reps, p);
   return `<div class="row" style="margin:12px 0 6px"><div class="label" style="margin:0;flex:1">Weight per side</div>
       <span class="total">${totalText(ex.name, ex.weight, date)}</span></div>
     <div class="row weight">
@@ -436,17 +538,27 @@ function exBody(ex, date, aside = "") {
       <input data-f="weight" value="${esc(ex.weight)}" inputmode="decimal">
       <button class="step" data-step="2.5">+</button>
     </div>
+    ${next ? `<button class="goup" data-act="goup" data-w="${next}">↑ Go to ${next} <span>You hit ${esc(p.sets.slice(0, 2).join(", "))} last time</span></button>` : ""}
     <div class="row" style="margin:12px 0 6px"><div class="label" style="margin:0;flex:1">Reps per set</div>${aside}</div>
     <div class="sets">
-      ${ex.sets.map((s, j) => repsPicker(s, j, repsHint(ex, p, j))).join("")}
+      ${ex.sets.map((s, j) => repsPicker(s, j, repsHint(ex, p, j), !editing && p && p.sets[j])).join("")}
       <button class="addset" data-act="addset">+</button>
     </div>
-    ${p ? `<div class="prev">Last (${fmt(p.date, { month: "short", day: "numeric" })}): ${esc(detail(p) || "—")}</div>` : ""}`;
+    ${p ? `<div class="row prev"><div style="flex:1">Last (${fmt(p.date, { month: "short", day: "numeric" })}): ${esc(ps.map(detail).join(" · ") || "—")}</div>
+      ${editing || !p.sets.length ? "" : `<button class="btn small" data-act="same">Same reps</button>`}</div>` : ""}`;
 }
 
 function renderPlan() {
   const date = curDate(), ps = plansFor(date);
-  const logged = new Set(logFor(date).map((e) => e.name));
+  const logged = new Set(logFor(date).filter((e) => !e.extra).map((e) => e.name));
+  const extras = (data.extras[date] || []).map((ex, i) => ({ ex, i })), placed = new Set();
+  const extraCard = ({ ex, i }) => `<div class="card" data-x="${date}" data-i="${i}">
+        <div class="row">
+          <button class="check" data-act="check" aria-label="Done">✓</button>
+          <input data-f="name" value="${esc(ex.name)}" placeholder="Exercise name" list="exnames" autocomplete="off">
+        </div>
+        ${exBody(ex, date, `<button class="btn small del" data-act="rmextra">Remove</button>`)}
+      </div>`;
   const wk = weekOf(date);
   let html = `<div class="row">
       <div class="date" style="flex:1">${editing ? `Editing your default ${fmt(date, { weekday: "long" })} plan`
@@ -455,6 +567,12 @@ function renderPlan() {
     </div>`;
   if (!editing && date < START) return html + `<div class="card note row">Before tracking started (Oct 1)</div>`;
   if (!editing) {
+    const late = date === todayStr ? unlogged() : [];
+    if (late.length) html += `<div class="card wide"><div class="name">Not checked off</div>
+      <div class="sub">You entered reps for these but never tapped ✓.</div>
+      ${late.map((u, k) => `<div class="row late"><div style="flex:1">${esc(u.name)}<div class="sub">${fmt(u.date, { month: "short", day: "numeric" })}: ${esc(detail(u.v))}</div></div>
+        <button class="btn small primary" data-act="latelog" data-k="${k}">Log it</button>
+        <button class="btn small" data-act="latedrop" data-k="${k}">Dismiss</button></div>`).join("")}</div>`;
     html += calNotes(date);
     if (!ps.length) html += `<div class="card note row">Rest</div>`;
   }
@@ -484,25 +602,19 @@ function renderPlan() {
           <input data-f="name" value="${esc(ex.name)}" placeholder="Exercise" list="exnames" autocomplete="off">
           <input data-f="reps" value="${esc(ex.reps)}" placeholder="8-12" style="width:84px;flex:none">
         </div>
-        ${exBody(editing ? ex : shown(ex, date), date)}
+        ${exBody(editing ? ex : shown(ex, date), date, editing ? "" : `<button class="btn small" data-act="addweight">+ Another weight</button>`)}
         <div class="edit-only row tools">
           <button data-act="up">↑</button><button data-act="down">↓</button>
           <button data-act="rmset">− set</button>
           <button class="del" data-act="del">Delete</button>
         </div>
-      </div>`;
+      </div>` + (editing ? "" : extras.filter((x) => x.ex.name === ex.name && !placed.has(x.i)).map((x) => { placed.add(x.i); return extraCard(x); }).join(""));
     }).join("");
   }
 
   if (editing) html += `<button class="btn" data-act="add" data-t="${dayIdx}" data-w="${weekOf(date)}">+ Exercise</button>`;
   else {
-    html += (data.extras[date] || []).map((ex, i) => ex.name && logged.has(ex.name) ? "" : `<div class="card" data-x="${date}" data-i="${i}">
-        <div class="row">
-          <button class="check" data-act="check" aria-label="Done">✓</button>
-          <input data-f="name" value="${esc(ex.name)}" placeholder="Exercise name" list="exnames" autocomplete="off">
-        </div>
-        ${exBody(ex, date, `<button class="btn small del" data-act="rmextra">Remove</button>`)}
-      </div>`).join("");
+    html += extras.filter((x) => !placed.has(x.i)).map(extraCard).join("");
     html += `<button class="btn" data-act="addextra">+ Add exercise</button>`;
     html += `<div class="section">Log</div>` + logSection(date);
   }
@@ -577,11 +689,17 @@ function metricOf(e, m) {
   const t = totalLb(e.name, e.weight, e.date);
   if (m === "weight") return t || null;
   if (m === "volume") {
-    const reps = (e.sets || []).map(parseFloat).filter((n) => !isNaN(n)).reduce((a, b) => a + b, 0);
+    const reps = totalReps(e);
     return t && reps ? Math.round(t * reps) : null;
   }
   return t && r ? Math.round(t * (1 + r / 30)) : null;
 }
+// A day's value when an exercise was logged at more than one weight: volume adds up, the rest take the best.
+function sessionMetric(s, m) {
+  const vs = s.entries.map((e) => metricOf(e, m)).filter((v) => v !== null);
+  return !vs.length ? null : m === "volume" ? vs.reduce((a, b) => a + b, 0) : Math.max(...vs);
+}
+const STALL = 4; // sessions in a row without a new best before an exercise is called stalled
 const fmtMetric = (v, m) => m === "reps" ? `${v} reps` : `${v.toLocaleString()} lb`;
 
 // Round axis bounds and ticks; never below 0.
@@ -664,20 +782,30 @@ function renderTrends() {
   const liftDays = weeks.reduce((n, w) => n + w.lift, 0), mt = weeks.reduce((n, w) => n + w.mt, 0);
   const sets = lifts.reduce((n, e) => n + e.sets.filter(Boolean).length, 0);
 
-  // Sessions per exercise, one per date (the last logged that day wins).
+  // Sessions per exercise, one per date.
   const byName = {};
-  for (const e of lifts) (byName[e.name] = byName[e.name] || {})[e.date] = e;
+  for (const e of lifts) {
+    const days = (byName[e.name] = byName[e.name] || {});
+    (days[e.date] = days[e.date] || { date: e.date, entries: [] }).entries.push(e);
+  }
   let bests = 0;
   const exercises = Object.entries(byName).map(([name, days]) => {
     const sessions = Object.values(days);
     let m = trendMetric, fallback = false;
-    if (sessions.every((s) => metricOf(s, m) === null)) { m = "reps"; fallback = true; }
-    const pts = sessions.filter((s) => metricOf(s, m) !== null).map((s) => ({ date: s.date, v: metricOf(s, m),
-      tip: `${shortDate(s.date)}: ${esc(fmtMetric(metricOf(s, m), m))}<br>${esc(detail(s))}` }));
+    if (sessions.every((s) => sessionMetric(s, m) === null)) { m = "reps"; fallback = true; }
+    const pts = sessions.filter((s) => sessionMetric(s, m) !== null).map((s) => ({ date: s.date, v: sessionMetric(s, m),
+      tip: `${shortDate(s.date)}: ${esc(fmtMetric(sessionMetric(s, m), m))}<br>${esc(s.entries.map(detail).join(" · "))}` }));
     // New bests: sessions that beat every earlier one on Est. 1RM (or reps without a weight).
-    let top = -1;
-    sessions.forEach((s, i) => { const v = metricOf(s, "e1rm") ?? metricOf(s, "reps") ?? 0; if (i && v > top) bests++; top = Math.max(top, v); });
-    return { name, sessions, pts, m, fallback, last: sessions.at(-1).date };
+    let top = -1, bestAt = 0;
+    sessions.forEach((s, i) => {
+      const v = sessionMetric(s, "e1rm") ?? sessionMetric(s, "reps") ?? 0;
+      // Dumbbell totals can't be compared with the earlier barbell ones, so bests start over.
+      if (i && /incline bench press/i.test(name) && s.date >= INCLINE_DUMBBELLS_FROM && sessions[i - 1].date < INCLINE_DUMBBELLS_FROM) { top = v; bestAt = i; }
+      if (v > top) { if (i) bests++; top = v; bestAt = i; }
+    });
+    const since = sessions.length - 1 - bestAt;
+    const stall = since >= STALL ? `No new best in ${since} sessions (best: ${shortDate(sessions[bestAt].date)}). Try a lighter week or a different rep range.` : "";
+    return { name, sessions, pts, m, fallback, stall, last: sessions.at(-1).date };
   }).sort((a, b) => b.last.localeCompare(a.last) || a.name.localeCompare(b.name));
 
   const tile = (label, val) => `<div class="card tile"><div class="sub">${label}</div><div class="val">${val}</div></div>`;
@@ -702,9 +830,10 @@ function renderTrends() {
     return `<div class="card">
       <div class="row"><div class="name" style="flex:1">${esc(x.name)}</div>${delta}</div>
       <div class="sub">${x.fallback ? "Best set (bodyweight) · " : ""}${x.sessions.length} session${x.sessions.length > 1 ? "s" : ""}${x.pts.length > 1 ? ` · since ${shortDate(first.date)}` : ""}</div>
+      ${x.stall ? `<div class="stall">${x.stall}</div>` : ""}
       ${lineChart(x.pts, W)}
       <details><summary>Sessions</summary><table><tr><th>Date</th><th>Per side</th><th>Reps</th><th>${LABELS[x.m]}</th></tr>
-        ${x.sessions.slice().reverse().map((s) => `<tr><td>${shortDate(s.date)}</td><td>${esc(s.weight)}</td><td>${esc(s.sets.filter(Boolean).join(", "))}</td><td>${metricOf(s, x.m) ?? "–"}</td></tr>`).join("")}</table></details>
+        ${x.sessions.slice().reverse().map((s) => `<tr><td>${shortDate(s.date)}</td><td>${s.entries.map((e) => esc(e.weight)).join("<br>")}</td><td>${s.entries.map((e) => esc(e.sets.filter(Boolean).join(", ")) || "–").join("<br>")}</td><td>${sessionMetric(s, x.m) ?? "–"}</td></tr>`).join("")}</table></details>
     </div>`;
   }).join("");
   return html;
@@ -754,25 +883,26 @@ function onEdit(e) {
   if (f === "name" || f === "reps") listOf(card)[+card.dataset.i][f] = e.target.value;
   else if (f === "set") valuesFor(card).sets[+e.target.dataset.j] = e.target.value;
   else valuesFor(card)[f] = e.target.value;
+  if (f === "set") e.target.classList.toggle("ghost", !e.target.value);
   if (f === "weight" || f === "name") updateTotal(card);
   save();
 }
 function updateTotal(card) {
+  card.querySelector(".goup")?.remove(); // the suggestion was for last time's weight
   const el = card.querySelector(".total");
   if (el) el.textContent = totalText(listOf(card)[+card.dataset.i].name, card.querySelector("input[data-f=weight]").value, card.dataset.x || curDate());
 }
 $("#main").addEventListener("input", onEdit);
 $("#main").addEventListener("change", (e) => { if (e.target.tagName === "SELECT") onEdit(e); });
 
-// Naming a one-off exercise you've logged before fills in its last weight and reps, if still blank.
+// Naming a one-off exercise you've logged before fills in its last weight, if still blank.
 $("#main").addEventListener("change", (e) => {
   const card = e.target.closest(".card[data-x]");
   if (!card || e.target.dataset.f !== "name") return;
   const ex = listOf(card)[+card.dataset.i], p = prevEntry(ex.name.trim(), card.dataset.x);
   if (!p || ex.weight || ex.sets.some(Boolean)) return;
   ex.weight = p.weight;
-  ex.sets = [...p.sets];
-  while (ex.sets.length < 2) ex.sets.push("");
+  ex.sets = Array(Math.max(2, p.sets.length)).fill("");
   save(); render();
 });
 
@@ -785,7 +915,19 @@ $("#main").addEventListener("click", (e) => {
     if (isAuto(name)) (data.skips[date] = data.skips[date] || []).push(name); // stays unchecked
     if (+b.dataset.k < 0) { save(); return render(); } // automatic entry, nothing to remove
     const [e] = data.log.splice(+b.dataset.k, 1);
-    if (e.weight !== undefined) (data.drafts[e.date] = data.drafts[e.date] || {})[e.name] = { weight: e.weight, sets: [...e.sets, ...(e.sets.length < 2 ? ["", ""].slice(e.sets.length) : [])] };
+    if (e.weight !== undefined) { // back to an unchecked card with its numbers
+      const v = { weight: e.weight, sets: [...e.sets, ...["", ""].slice(e.sets.length)] };
+      const planned = plansFor(e.date, false).some(({ t, w }) => exsOf(t, w).some((ex) => ex.name === e.name));
+      if (planned && !e.extra) (data.drafts[e.date] = data.drafts[e.date] || {})[e.name] = v;
+      else (data.extras[e.date] = data.extras[e.date] || []).push({ name: e.name, ...v });
+    }
+    save(); return render();
+  }
+  if (act === "latelog" || act === "latedrop") {
+    const u = unlogged()[+b.dataset.k];
+    if (act === "latedrop" && !confirm(`Discard ${u.name} from ${shortDate(u.date)}?`)) return;
+    if (act === "latelog") logEntry(u.date, u.week, u.name, u.v, u.extra);
+    dropUnlogged(u);
     save(); return render();
   }
   if (act === "cal") { calSel = b.dataset.date; return render(); }
@@ -831,8 +973,18 @@ $("#main").addEventListener("click", (e) => {
     if (!ex.name.trim()) return card.querySelector("input[data-f=name]").focus(); // one-off needs a name first
     // Snapshot what was actually done; later plan edits don't change the log.
     const v = card.dataset.x ? ex : shown(ex, curDate());
-    data.log.push({ date: curDate(), week: w, name: ex.name.trim(), weight: v.weight, sets: v.sets.filter(Boolean) });
-    clearDraft(curDate(), ex.name);
+    if (!v.sets.some(Boolean) && !confirm("No reps entered. Log it anyway?")) return;
+    logEntry(curDate(), w, ex.name.trim(), v, !!card.dataset.x);
+    if (card.dataset.x) exs.splice(i, 1);
+    else clearDraft(curDate(), ex.name);
+  }
+  if (act === "goup") valuesFor(card).weight = b.dataset.w;
+  if (act === "same") { // fill the empty boxes with last time's reps
+    const v = valuesFor(card), p = prevEntry(ex.name.trim(), card.dataset.x || curDate());
+    p.sets.forEach((s, j) => { v.sets[j] = v.sets[j] || s; });
+  }
+  if (act === "addweight") { // a second card for the same exercise, e.g. back-off sets after a heavy single
+    (data.extras[curDate()] = data.extras[curDate()] || []).push({ name: ex.name, weight: shown(ex, curDate()).weight, sets: ["", ""] });
   }
   if (act === "rmextra" && (!ex.name || confirm(`Remove ${ex.name}?`))) exs.splice(i, 1);
   if (act === "addset") valuesFor(card).sets.push("");

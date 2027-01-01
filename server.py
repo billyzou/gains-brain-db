@@ -4,13 +4,16 @@
 Serves index.html and stores everything in data.json next to this file.
 If calendar_url.txt holds a Google Calendar secret iCal address, workouts
 moved or deleted in that calendar are sent to the page via /api/schedule.
+Each save is also copied to BACKUP_DIR, one file per day.
 Run: python3 server.py [port]
 """
+import hashlib
 import json
 import os
 import re
 import socket
 import sys
+import threading
 import urllib.request
 from datetime import date, datetime, timezone
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -20,6 +23,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(HERE, "data.json")
 SEED = os.path.join(HERE, "seed.json")
 CAL_URL = os.path.join(HERE, "calendar_url.txt")
+BACKUP_DIR = os.environ.get("GAINS_BACKUP_DIR", "/Volumes/SSD/gains-brain")
 WORKOUT_TITLE = re.compile(r"^billy (lifting|muay thai)\b", re.I)
 STATIC = {  # files besides index.html the page can load, with their content types
     "/manifest.webmanifest": "application/manifest+json",
@@ -30,6 +34,35 @@ STATIC = {  # files besides index.html the page can load, with their content typ
     "/favicon.png": "image/png",
 }
 _cache = {"body": None}  # last good result, used if Google can't be reached
+_lock = threading.Lock()  # one save at a time, so the version check and the write can't interleave
+_backup = {"error": None}  # why the last backup failed, reported by /api/health
+
+
+def read_data():
+    with open(DATA if os.path.exists(DATA) else SEED, "rb") as f:
+        return f.read()
+
+
+def etag(body):
+    """Version of the saved data. A page must send back the one it last saw to save."""
+    return '"%s"' % hashlib.sha256(body).hexdigest()[:16]
+
+
+def backup():
+    """Copy data.json to today's file in BACKUP_DIR."""
+    if not os.path.exists(DATA):
+        return
+    try:
+        if not os.path.isdir(BACKUP_DIR):
+            os.mkdir(BACKUP_DIR)  # not makedirs: fails if the drive isn't mounted
+        path = os.path.join(BACKUP_DIR, "data-%s.json" % date.today().isoformat())
+        with open(path + ".tmp", "wb") as f:
+            f.write(read_data())
+        os.replace(path + ".tmp", path)
+        _backup["error"] = None
+    except OSError as e:
+        _backup["error"] = str(e)
+        print("backup failed:", e, flush=True)
 
 
 class Handler(SimpleHTTPRequestHandler):
@@ -38,14 +71,17 @@ class Handler(SimpleHTTPRequestHandler):
 
     def do_GET(self):
         if self.path == "/api/data":
-            path = DATA if os.path.exists(DATA) else SEED
-            with open(path, "rb") as f:
-                body = f.read()
+            body = read_data()
             self.send_response(200)
+            self.send_header("ETag", etag(body))
             self.send_header("Content-Type", "application/json")
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
             self.wfile.write(body)
+        elif self.path == "/api/health":  # for the home lab monitor: 500 if the last backup failed
+            self.send_response(500 if _backup["error"] else 200)
+            self.end_headers()
+            self.wfile.write((_backup["error"] or "ok").encode())
         elif self.path == "/api/schedule":
             body = json.dumps(schedule()).encode()
             self.send_response(200)
@@ -80,11 +116,16 @@ class Handler(SimpleHTTPRequestHandler):
             json.loads(raw)
         except ValueError:
             return self.send_error(400, "invalid JSON")
-        tmp = DATA + ".tmp"
-        with open(tmp, "wb") as f:
-            f.write(raw)
-        os.replace(tmp, DATA)  # atomic, so a crash never leaves half a file
+        with _lock:
+            if self.headers.get("If-Match") != etag(read_data()):
+                return self.send_error(409, "data changed since this page loaded it")
+            tmp = DATA + ".tmp"
+            with open(tmp, "wb") as f:
+                f.write(raw)
+            os.replace(tmp, DATA)  # atomic, so a crash never leaves half a file
+            backup()
         self.send_response(204)
+        self.send_header("ETag", etag(raw))
         self.end_headers()
         print("saved", self.log_date_time_string(), flush=True)
 
@@ -172,6 +213,7 @@ def lan_ip():
 
 if __name__ == "__main__":
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 8642
+    backup()
     print("Gains Brain running:")
     print("  this computer: http://localhost:%d" % port)
     print("  your phone:    http://%s:%d  (same Wi-Fi)" % (lan_ip(), port), flush=True)
