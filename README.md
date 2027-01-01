@@ -22,7 +22,7 @@ On iPhone, open it in Safari and tap Share → Add to Home Screen. It opens full
 
 ## Exercises
 
-The Exercises tab is the list everything else picks from: each exercise's name, rep range, main muscle, and how its total weight is worked out. It's the only place to add, rename or delete one. Renaming keeps the history together, and deleting leaves past workouts in the log. On the Today tab, **Edit** changes which exercises are on a day's plan.
+The Exercises tab is the list everything else picks from: each exercise's name, rep range, main muscle, and how its total weight is worked out. It's the only place to add, rename or delete one. Renaming keeps the history together, and deleting leaves past workouts in the log. The A | B switch moves an exercise to the other week's plan on the same day. On the Today tab, **Edit** changes which exercises are on a day's plan.
 
 ## Calendar
 

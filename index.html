@@ -74,6 +74,9 @@ try { if (localStorage.getItem("gains-brain-theme") === "dark") { document.docum
   .pick, .exform select { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 10px;
     padding: 10px; width: 100%; min-width: 0; }
   .pick { font-weight: 600; }
+  .spots { display: flex; flex-wrap: wrap; gap: 6px 16px; margin-top: 8px; }
+  .spot { font-size: 14px; color: var(--muted); }
+  .spot .seg button { padding: 4px 14px; font-size: 14px; }
   .exform { display: grid; gap: 10px; }
   .exform label { display: grid; gap: 4px; font-size: 13px; color: var(--muted); }
   .exform label > * { font-size: 16px; }
@@ -588,6 +591,13 @@ function exPicker(value, taken = []) {
 // ---- Exercises tab: the only place the list is changed ----
 let exEdit = null; // the open form: { name } ("" for a new exercise), or null
 const plansWith = (name) => data.days.flatMap((d) => ["A", "B"].filter((w) => d[w].some((ex) => ex.name === name)).map((w) => `${d.day} ${w}`));
+// Where an exercise is planned, with a switch to move it to the other week. One that's in both
+// weeks on the same day has nowhere to move, so it's only shown.
+const planSpots = (name) => data.days.map((d, t) => {
+  const on = ["A", "B"].filter((w) => d[w].some((ex) => ex.name === name));
+  return !on.length ? "" : `<div class="row spot"><span>${d.day}</span>${on.length === 2 ? "<span>A and B</span>"
+    : `<div class="seg">${["A", "B"].map((w) => `<button data-act="exweek" data-t="${t}" data-w="${w}" data-name="${esc(name)}" class="${w === on[0] ? "on" : ""}" aria-label="${d.day} week ${w}" aria-pressed="${w === on[0]}">${w}</button>`).join("")}</div>`}</div>`;
+}).join("");
 const ruleText = (r) => !r.sides ? "bodyweight" : `total: ${r.sides === 2 ? "2 × weight" : "weight"}${r.bar ? ` + ${r.bar} lb` : ""}`;
 
 function exForm(name) {
@@ -611,7 +621,7 @@ function renderExercises() {
     const ns = activeNames(g);
     if (ns.length) html += `<div class="group">${g}</div>` + ns.map((n) => exEdit?.name === n ? exForm(n) : `<div class="card row"><div style="flex:1">
       <div class="name">${esc(n)}</div><div class="sub">${esc(data.exercises[n].reps)} reps · ${ruleText(data.exercises[n])}</div>
-      <div class="sub">${plansWith(n).length ? `In ${plansWith(n).join(", ")}` : "Not in a plan"}</div></div>
+      ${plansWith(n).length ? `<div class="spots">${planSpots(n)}</div>` : `<div class="sub">Not in a plan</div>`}</div>
       <button class="btn small" data-act="exedit" data-name="${esc(n)}" aria-label="Edit ${esc(n)}">Edit</button></div>`).join("");
   }
   return html;
@@ -1337,6 +1347,12 @@ $("#main").addEventListener("click", (e) => {
     exEdit = { name: b.dataset.name || "" };
     render();
     return $(".exform").scrollIntoView({ block: "nearest" });
+  }
+  if (act === "exweek") { // move to the other week's plan, same day, keeping its weight and sets
+    const d = data.days[+b.dataset.t], to = b.dataset.w, from = flip(to), i = d[from].findIndex((ex) => ex.name === b.dataset.name);
+    if (i < 0) return; // already there
+    d[to].push(...d[from].splice(i, 1));
+    save(); return render();
   }
   if (act === "excancel") { exEdit = null; return render(); }
   if (act === "exsave") return saveExercise();
