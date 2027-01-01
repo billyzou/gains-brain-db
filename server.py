@@ -4,6 +4,7 @@
 Serves index.html and stores everything in data.json next to this file.
 If calendar_url.txt holds a Google Calendar secret iCal address, workouts
 moved or deleted in that calendar are sent to the page via /api/schedule.
+Workouts are moved in the calendar through the Apps Script at calendar_move_url.txt.
 Each save is also copied to BACKUP_DIR, one file per day.
 Run: python3 server.py [port]
 """
@@ -14,6 +15,8 @@ import re
 import socket
 import sys
 import threading
+import time
+import urllib.parse
 import urllib.request
 from datetime import date, datetime, timezone
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
@@ -23,6 +26,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.join(HERE, "data.json")
 SEED = os.path.join(HERE, "seed.json")
 CAL_URL = os.path.join(HERE, "calendar_url.txt")
+MOVE_URL = os.path.join(HERE, "calendar_move_url.txt")
+MOVE_SECRET = os.path.join(HERE, "calendar_move_secret.txt")
 BACKUP_DIR = os.environ.get("GAINS_BACKUP_DIR", os.path.expanduser("~/gains-brain-backups"))
 WORKOUT_TITLE = re.compile(r"^billy (lifting|muay thai)\b", re.I)
 STATIC = {  # files besides index.html the page can load, with their content types
@@ -34,6 +39,7 @@ STATIC = {  # files besides index.html the page can load, with their content typ
     "/favicon.png": "image/png",
 }
 _cache = {"body": None}  # last good result, used if Google can't be reached
+_moved = {}  # moves just made from the app, shown until the calendar feed catches up
 _lock = threading.Lock()  # one save at a time, so the version check and the write can't interleave
 _backup = {"error": None}  # why the last backup failed, reported by /api/health
 
@@ -128,6 +134,19 @@ class Handler(SimpleHTTPRequestHandler):
         self.end_headers()
         print("saved", self.log_date_time_string(), flush=True)
 
+    def do_POST(self):
+        # Requiring JSON stops other websites from posting here through your browser.
+        if self.path != "/api/move" or self.headers.get("Content-Type") != "application/json":
+            return self.send_error(404)
+        try:
+            out = move(json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0)))))
+        except (ValueError, KeyError, TypeError):
+            return self.send_error(400, "invalid request")
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(json.dumps(out).encode())
+
     def log_message(self, fmt, *args):
         pass
 
@@ -153,22 +172,85 @@ def local_date(params, value):
     """Turn an iCal date/datetime into a date in this computer's time zone."""
     if params.get("VALUE") == "DATE" or len(value) == 8:
         return date(int(value[:4]), int(value[4:6]), int(value[6:8]))
+    return local_datetime(params, value).date()
+
+
+def local_time(params, value):
+    """Start time as "HH:MM", or "" for an all-day event."""
+    return "" if params.get("VALUE") == "DATE" or len(value) == 8 else local_datetime(params, value).strftime("%H:%M")
+
+
+def local_datetime(params, value):
     dt = datetime.strptime(value.rstrip("Z"), "%Y%m%dT%H%M%S")
     if value.endswith("Z"):
         dt = dt.replace(tzinfo=timezone.utc)
     elif "TZID" in params:
         dt = dt.replace(tzinfo=ZoneInfo(params["TZID"]))
     else:
-        return dt.date()
-    return dt.astimezone().date()
+        return dt
+    return dt.astimezone()
 
 
 def sun0(d):
     return (d.weekday() + 1) % 7  # Sun=0 … Sat=6, matching the page
 
 
+def kind(title):
+    return WORKOUT_TITLE.match(title).group(1).lower()
+
+
 def schedule():
-    """Workouts moved or deleted in the calendar, keyed by their original weekday."""
+    """The calendar feed's changes, plus moves just made from the app that it doesn't show yet."""
+    s = feed()
+    if not s["ok"]:
+        return s
+    s = dict(s, canMove=os.path.exists(MOVE_URL) and os.path.exists(MOVE_SECRET))
+    for key, (m, expires) in list(_moved.items()):
+        same = [x for x in s["moves"] + s["retimes"] if (kind(x["title"]), x["from"]) == key]
+        if time.time() > expires or any((x["to"], x["time"]) == (m["to"], m["time"]) for x in same):
+            _moved.pop(key, None)
+            continue
+        for name in ("moves", "retimes"):
+            s[name] = [x for x in s[name] if x not in same]
+        name = "moves" if m["to"] != m["from"] else "retimes"
+        s[name] = s[name] + [m]
+    return s
+
+
+def move(q):
+    """Move one workout in Google Calendar. q: kind, orig (its regular date), from (the date it's on now), to, time."""
+    for k in ("orig", "from", "to"):
+        date.fromisoformat(q[k])
+    datetime.strptime(q["time"], "%H:%M")
+    if q["kind"] not in ("lifting", "muay thai"):
+        raise ValueError("kind")
+    try:
+        with open(CAL_URL) as f:
+            calendar = urllib.parse.unquote(re.search(r"/ical/([^/]+)/", f.read()).group(1))
+        with open(MOVE_URL) as f:
+            url = f.read().strip()
+        with open(MOVE_SECRET) as f:
+            secret = f.read().strip()
+    except (OSError, AttributeError):
+        return {"ok": False, "error": "moving workouts isn't set up yet"}
+    body = json.dumps({"secret": secret, "calendar": calendar, "kind": q["kind"], "from": q["from"], "to": q["to"], "time": q["time"]})
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, body.encode(), {"Content-Type": "application/json"}), timeout=40) as r:
+            out = json.loads(r.read())
+    except OSError as e:
+        return {"ok": False, "error": "couldn't confirm with Google (%s). Check your calendar before trying again" % type(e).__name__}
+    except ValueError:
+        return {"ok": False, "error": "Google sent back a page instead of an answer. Check the script's deployment"}
+    if not out.get("ok"):
+        return {"ok": False, "error": out.get("error", "unknown error")}
+    _moved[(q["kind"], q["orig"])] = ({"from": q["orig"], "to": q["to"], "time": q["time"], "day": sun0(date.fromisoformat(q["orig"])),
+                                       "title": "Billy " + q["kind"].title()}, time.time() + 600)
+    print("moved", q["kind"], q["from"], "to", q["to"], q["time"], flush=True)
+    return {"ok": True, "schedule": schedule()}
+
+
+def feed():
+    """Workouts moved or deleted in the calendar, keyed by their original weekday, and usual start times."""
     if not os.path.exists(CAL_URL):
         return {"ok": False, "error": "not set up yet"}
     try:
@@ -179,7 +261,7 @@ def schedule():
     except Exception as e:
         return _cache["body"] or {"ok": False, "error": "couldn't reach calendar (%s)" % type(e).__name__}
 
-    moves, cancels = [], []
+    moves, retimes, cancels, times = [], [], [], {}
     for ev in events:
         title = ev.get("SUMMARY", [({}, "")])[0][1].replace("\\,", ",")
         if not WORKOUT_TITLE.match(title):
@@ -190,14 +272,18 @@ def schedule():
                 cancels.append({"date": orig.isoformat(), "day": sun0(orig), "title": title})
             else:
                 new = local_date(*ev["DTSTART"][0])
-                if new != orig:
-                    moves.append({"from": orig.isoformat(), "to": new.isoformat(), "day": sun0(orig), "title": title})
+                (moves if new != orig else retimes).append({"from": orig.isoformat(), "to": new.isoformat(),
+                    "time": local_time(*ev["DTSTART"][0]), "day": sun0(orig), "title": title})
+        elif "RRULE" in ev:  # a repeating event: its usual start time, unless the series has ended
+            until = re.search(r"UNTIL=(\d{8})", ev["RRULE"][0][1])
+            if not until or until.group(1) >= date.today().strftime("%Y%m%d"):
+                times["%s:%d" % (kind(title), sun0(local_date(*ev["DTSTART"][0])))] = local_time(*ev["DTSTART"][0])
         for params, value in ev.get("EXDATE", []):  # occurrences deleted from a repeating event
             for v in value.split(","):
                 d = local_date(params, v)
                 cancels.append({"date": d.isoformat(), "day": sun0(d), "title": title})
 
-    _cache["body"] = {"ok": True, "moves": moves, "cancels": cancels}
+    _cache["body"] = {"ok": True, "moves": moves, "retimes": retimes, "cancels": cancels, "times": times}
     return _cache["body"]
 
 

@@ -20,6 +20,16 @@ Then open the printed address on your phone (same Wi-Fi). Needs Python 3.9+ and 
 
 On iPhone, open it in Safari and tap Share → Add to Home Screen. It opens full-screen like an app.
 
+## Moving workouts
+
+Tap **Move** on a workout to change its day or time. Only that one occurrence changes in Google Calendar. This needs `calendar_url.txt` and a small script in your Google account; until both are set up, the Move button is hidden.
+
+1. Put a long random password in `calendar_move_secret.txt`. Copy `calendar_move.example.gs` to `calendar_move.gs` and put the same password in it.
+2. At [script.google.com](https://script.google.com), create a project, paste in `calendar_move.gs`, and choose Deploy → New deployment → Web app, with "Execute as: Me" and "Who has access: Anyone".
+3. Save the web app URL (it ends in `/exec`) in `calendar_move_url.txt`.
+
+Only the example file is in git.
+
 ## Saving and backups
 
 - Edits are kept in the browser until the server has them, so an open page works offline and syncs later. Edits from two devices are combined.

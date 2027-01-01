@@ -101,6 +101,11 @@ try { if (localStorage.getItem("gains-brain-theme") === "dark") { document.docum
     background: var(--done-soft); color: var(--done); font: inherit; font-size: 15px; font-weight: 650; }
   .goup span { font-size: 13px; font-weight: 400; margin-left: 4px; }
   .late { margin-top: 12px; }
+  .mover { display: grid; gap: 10px; }
+  .mover .cal-grid button { aspect-ratio: auto; height: 42px; }
+  .mover .cal-grid button:disabled { opacity: .3; }
+  .mover input { width: 140px; }
+  .err { color: var(--danger); font-size: 14px; }
   .stall { margin-top: 8px; padding: 8px 10px; border-radius: 10px; background: var(--chip); font-size: 13px; }
   .check { flex: none; width: 40px; height: 40px; border-radius: 50%; border: 2px solid var(--line);
     background: none; color: transparent; font-size: 20px; font-weight: 700; }
@@ -240,7 +245,8 @@ const fmt = (s, o) => parse(s).toLocaleDateString(undefined, o);
 const today = new Date(); today.setHours(0, 0, 0, 0);
 const todayStr = iso(today);
 let data, dayIdx = today.getDay(), weekOffset = 0, view = "plan", editing = false, saveTimer;
-let sched = { moves: [], cancels: [] }, schedErr = "";
+let sched = { moves: [], retimes: [], cancels: [], times: {} }, schedErr = "";
+let moving = null; // the open Move panel: { kind, orig, from, to, time, busy, error }
 let calMonth = new Date(today.getFullYear(), today.getMonth(), 1), calSel = todayStr;
 
 const $ = (s) => document.querySelector(s);
@@ -278,15 +284,15 @@ const hasSession = (t, w) => exsOf(t, w).length || (data.days[t].note && !isRest
 const isRest = (note) => /^rest$/i.test(note.trim());
 const noTime = (text) => text.replace(/\s*\b\d{1,2}(:\d{2})?\s*(am|pm)\b/gi, "").trim(); // "Muay Thai Pads 11am" → "Muay Thai Pads"
 
-// Which plans land on a date, as {t: default weekday, w: "A"/"B"}, after moves/deletions in
+// Which plans land on a date, as {t: default weekday, w: "A"/"B", orig: regular date}, after moves/deletions in
 // Google Calendar. A moved workout keeps the week letter of the day it came from.
 // Edit mode always shows the default plan for the selected weekday.
 function plansFor(date, forEdit = editing) {
   const wd = parse(date).getDay();
-  if (forEdit) return [{ t: wd, w: weekOf(date) }];
-  let ps = [{ t: wd, w: weekOf(date) }].filter(({ t }) => !sched.moves.some((m) => m.from === date && m.day === t)
+  if (forEdit) return [{ t: wd, w: weekOf(date), orig: date }];
+  let ps = [{ t: wd, w: weekOf(date), orig: date }].filter(({ t }) => !sched.moves.some((m) => m.from === date && m.day === t)
     && !sched.cancels.some((c) => c.date === date && c.day === t));
-  for (const m of sched.moves) if (m.to === date) ps.push({ t: m.day, w: weekOf(m.from) });
+  for (const m of sched.moves) if (m.to === date) ps.push({ t: m.day, w: weekOf(m.from), orig: m.from });
   // Drop a "Rest" placeholder when a workout was moved onto this day.
   if (ps.length > 1) ps = ps.filter(({ t, w }) => hasSession(t, w));
   return ps;
@@ -491,6 +497,61 @@ function calNotes(date) {
   return html;
 }
 
+// ---- Moving a workout in Google Calendar ----
+const kindOf = (t) => exsOf(t, "A").length || exsOf(t, "B").length ? "lifting" : isAuto(data.days[t].note) ? "muay thai" : "";
+function startTime({ t, orig }) {
+  const m = [...sched.moves, ...sched.retimes].find((m) => m.from === orig && m.day === t);
+  return m ? m.time : sched.times[`${kindOf(t)}:${t}`] || "";
+}
+const clock = (time) => new Date(`${todayStr}T${time}`).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+
+// A workout's start time and Move button; once tapped, a day and time picker.
+function moveSection(date, p) {
+  const kind = kindOf(p.t);
+  if (!kind || !sched.canMove || schedErr) return "";
+  const time = startTime(p), label = kind === "lifting" ? "Lifting" : "Muay Thai", m = moving;
+  if (!m || m.orig !== p.orig || m.kind !== kind) return `<div class="row"><div class="empty" style="flex:1">📅 ${label}${time ? ` · ${clock(time)}` : ""}</div>
+    <button class="btn small" data-act="move" data-date="${date}" data-t="${p.t}" data-orig="${p.orig}">Move</button></div>`;
+  // This week and next. A day that already has the same kind of workout can't be picked.
+  const first = sow(parse(date));
+  const cells = Array.from({ length: 14 }, (_, i) => {
+    const d = new Date(first); d.setDate(d.getDate() + i);
+    const s = iso(d), ps = plansFor(s, false).filter(({ t, w }) => hasSession(t, w));
+    const taken = ps.some((x) => x.orig !== p.orig && kindOf(x.t) === kind);
+    return `<button class="${[ps.length && "plan", s === todayStr && "today", s === m.to && "sel"].filter(Boolean).join(" ")}" data-act="moveday" data-date="${s}"
+      aria-label="${fmt(s, { weekday: "long", month: "long", day: "numeric" })}" ${taken || s < START ? "disabled" : ""}>${d.getDate()}</button>`;
+  }).join("");
+  return `<div class="card wide mover"><div class="name">Move ${label}</div>
+    <div class="sub">From ${fmt(date, { weekday: "short", month: "short", day: "numeric" })}${time ? `, ${clock(time)}` : ""}. Only this one moves.</div>
+    <div class="cal-grid">${DAYS.map((d) => `<div class="dow">${d[0]}</div>`).join("")}${cells}</div>
+    <div class="row"><div style="flex:1">${fmt(m.to, { weekday: "short", month: "short", day: "numeric" })} at</div>
+      <input type="time" id="movetime" value="${m.time}" aria-label="Start time"></div>
+    ${m.error ? `<div class="err">Not moved: ${esc(m.error)}</div>` : ""}
+    <div class="row"><button class="btn primary" data-act="movego" ${m.busy ? "disabled" : ""}>${m.busy ? "Moving…" : "Move"}</button>
+      <button class="btn" data-act="movecancel" ${m.busy ? "disabled" : ""}>Cancel</button></div></div>`;
+}
+
+async function moveWorkout() {
+  const m = moving;
+  if (!m.time) { m.error = "pick a time"; return render(); }
+  m.busy = true; m.error = ""; render();
+  try {
+    const r = await fetch("/api/move", { method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ kind: m.kind, orig: m.orig, from: m.from, to: m.to, time: m.time }) });
+    const out = await r.json();
+    if (out.ok) {
+      if (out.schedule.ok) sched = out.schedule;
+      moving = null;
+      // Follow the workout to its new day.
+      if (view === "cal") { calSel = m.to; calMonth = new Date(parse(m.to).getFullYear(), parse(m.to).getMonth(), 1); }
+      else { weekOffset = Math.max(minOffset, Math.min(1, Math.round((sow(parse(m.to)) - sow(today)) / 6048e5))); dayIdx = parse(m.to).getDay(); }
+    } else m.error = out.error;
+  } catch { m.error = "can't reach the server"; }
+  m.busy = false;
+  render();
+}
+$("#main").addEventListener("input", (e) => { if (e.target.id === "movetime") moving.time = e.target.value; });
+
 // A reps box: a <select>, which iPhone shows as a scroll wheel. 1–50, blank to clear, and any
 // other existing value (like 9.5) kept as an option. An empty box places its blank "–" right
 // above `hint` (the last logged reps), so the wheel opens one flick away from that number.
@@ -577,10 +638,11 @@ function renderPlan() {
     if (!ps.length) html += `<div class="card note row">Rest</div>`;
   }
 
-  for (const { t, w } of ps) {
-    const day = data.days[t], exs = exsOf(t, w);
+  for (const p of ps) {
+    const { t, w } = p, day = data.days[t], exs = exsOf(t, w);
     const todo = exs.map((ex, i) => ({ ex, i })).filter(({ ex }) => editing || !logged.has(ex.name));
     if (t !== dayIdx) html += `<div class="section">${DAYS[t]}'s workout${exs.length && w !== weekOf(date) ? ` (Week ${w})` : ""} · moved here in calendar</div>`;
+    if (!editing && !(exs.length && exs.every((ex) => logged.has(ex.name)))) html += moveSection(date, p);
     html += `<div class="card edit-only" data-t="${t}" style="flex-direction:column">
         <div class="label" style="margin-top:0">Day note (e.g. Rest, Muay Thai)</div>
         <input data-f="note" value="${esc(day.note)}" placeholder="Optional"></div>`;
@@ -652,7 +714,8 @@ function renderCal() {
 
 function plannedSection(date) {
   const wd = parse(date).getDay();
-  const rows = plansFor(date).filter(({ t, w }) => hasSession(t, w)).map(({ t, w }) => {
+  const ps = plansFor(date).filter(({ t, w }) => hasSession(t, w));
+  const rows = ps.map(({ t, w }) => {
     const exs = exsOf(t, w);
     return `<div>
       <div class="name">${exs.length ? `Lifting · Week ${w}` : esc(noTime(data.days[t].note))}${t !== wd ? `<span class="reps">${DAYS[t]}'s, moved here</span>` : ""}</div>
@@ -660,7 +723,7 @@ function plannedSection(date) {
     </div>`;
   }).join("");
   return `<div class="section">Planned</div>
-    <div class="card" style="display:grid;gap:10px">${rows || `<div class="empty">Rest</div>`}</div>`;
+    <div class="card" style="display:grid;gap:10px">${rows || `<div class="empty">Rest</div>`}</div>${ps.map((p) => moveSection(date, p)).join("")}`;
 }
 
 // ---- Trends ----
@@ -930,6 +993,14 @@ $("#main").addEventListener("click", (e) => {
     dropUnlogged(u);
     save(); return render();
   }
+  if (act === "move") {
+    const { date, orig } = b.dataset, t = +b.dataset.t;
+    moving = { kind: kindOf(t), orig, from: date, to: date, time: startTime({ t, orig }) };
+    return render();
+  }
+  if (act === "moveday") { moving.to = b.dataset.date; return render(); }
+  if (act === "movecancel") { moving = null; return render(); }
+  if (act === "movego") return moveWorkout();
   if (act === "cal") { calSel = b.dataset.date; return render(); }
   if (act === "metric") { trendMetric = b.dataset.m; return render(); }
   if (act === "week") { data.week = b.dataset.w; data.weekAnchor = iso(weekStart()); save(); return render(); }

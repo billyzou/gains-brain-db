@@ -1,3 +1,6 @@
 data.json
 data.json.tmp
 calendar_url.txt
+calendar_move_url.txt
+calendar_move_secret.txt
+calendar_move.gs
